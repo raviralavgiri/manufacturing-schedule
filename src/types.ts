@@ -300,14 +300,16 @@ export interface API {
    * OPTIONAL — number of production campaigns planned for this API per year.
    * When set (> 0) the API is scheduled in CAMPAIGN MODE:
    *   • the final stage's planned batches are split evenly into this many
-   *     campaigns, and each campaign is scheduled forward into its target
-   *     quarter (4 campaigns → one per quarter Q1..Q4);
+   *     campaigns, and each campaign runs in one shot (no gaps) in its target
+   *     fiscal quarter (Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar;
+   *     4 campaigns → one per quarter);
    *   • intermediate stages are scheduled as EARLY as material, equipment and
    *     cleanroom availability allow (no quarterly spreading);
    *   • the campaign count is never changed by the scheduler — infeasible
    *     plans are reported in the campaign report instead.
-   * Leave undefined for the default ASAP behaviour: every stage runs forward and
-   * each final-API batch starts as soon as its intermediates are QC-released.
+   * Leave undefined for the default: intermediates run as early as possible and
+   * all final-stage batches form ONE gap-free campaign, timed so the last API
+   * batch starts right after the last intermediate batch is QC-released.
    */
   campaignsPerYear?: number;
   /**
@@ -397,9 +399,9 @@ export interface BatchScheduleEntry {
    * output is planned to feed (even split of the stage's batches).
    */
   campaignNo?: number;
-  /** Target quarter (0 = Q1 … 3 = Q4 of the API window) of `campaignNo`. */
+  /** Target fiscal quarter (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) of `campaignNo`. */
   targetQuarter?: number;
-  /** Quarter (0..3 of the API window) in which the batch actually starts;
+  /** Fiscal quarter (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) in which the batch starts;
    *  -1 when it starts outside the API window. */
   quarter?: number;
 }

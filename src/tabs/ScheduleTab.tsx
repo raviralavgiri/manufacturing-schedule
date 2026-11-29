@@ -376,7 +376,7 @@ export default function ScheduleTab() {
           <span title="Campaign number (campaign-mode APIs only). For intermediate stages: the campaign this batch's output is planned to feed.">
             Camp
           </span>
-          <span title="Quarter of the API window in which the batch starts. Amber = differs from the campaign's target quarter.">
+          <span title="Fiscal quarter in which the batch starts (Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar). Amber = differs from the campaign's target quarter.">
             Qtr
           </span>
           <span>Start</span>

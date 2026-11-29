@@ -2,12 +2,17 @@
  * Campaign-mode helpers shared by the scheduler and the campaign report.
  *
  * Campaign mode is enabled per API by setting `api.campaignsPerYear > 0`.
- * Quarters are the four equal quarters of the API's plan window
- * (index 0 = Q1 … 3 = Q4), the same definition the scheduler uses.
+ * Quarters are fiscal quarters of 3 calendar months: Q1 Apr–Jun, Q2 Jul–Sep,
+ * Q3 Oct–Dec, Q4 Jan–Mar (index 0..3), the same definition the scheduler uses.
  *
  * Pure functions — no store or React access.
  */
 import type { API, StageMaster } from "../types";
+import {
+  fiscalQuarterIndex,
+  fiscalQuarterStartMs,
+  nextFiscalQuarterStartMs,
+} from "../utils/dates";
 
 export const QUARTER_COUNT = 4;
 
@@ -110,21 +115,35 @@ export function sinkStageIds(api: API): Set<string> {
   );
 }
 
-/** Quarter index (0..3) of `ms` within [startMs, endMs); -1 when outside. */
+/**
+ * Fiscal quarter index (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) of `ms`, or -1 when
+ * `ms` is outside the window [startMs, endMs).
+ */
 export function quarterIndexIn(
   ms: number,
   startMs: number,
   endMs: number
 ): number {
-  const span = endMs - startMs;
-  if (span <= 0 || ms < startMs || ms >= endMs) return -1;
-  return Math.min(
-    QUARTER_COUNT - 1,
-    Math.floor(((ms - startMs) / span) * QUARTER_COUNT)
-  );
+  if (endMs <= startMs || ms < startMs || ms >= endMs) return -1;
+  return fiscalQuarterIndex(ms);
 }
 
-/** Start (ms) of quarter `q` of the window. */
+/**
+ * Start (ms) of fiscal quarter `q` (0..3) as it first occurs in the window
+ * [startMs, endMs), clamped to the window start. For a window that starts
+ * mid-quarter, that quarter starts at the window start. If quarter q does not
+ * occur in the window, the window start is returned.
+ */
 export function quarterStartOf(q: number, startMs: number, endMs: number): number {
-  return startMs + ((endMs - startMs) / QUARTER_COUNT) * q;
+  let qs = fiscalQuarterStartMs(startMs);
+  for (let i = 0; i < QUARTER_COUNT && qs < endMs; i++) {
+    if (fiscalQuarterIndex(qs) === q) return Math.max(startMs, qs);
+    qs = nextFiscalQuarterStartMs(qs);
+  }
+  return startMs;
+}
+
+/** End (exclusive ms) of fiscal quarter `q` as it first occurs in the window, clamped to the window end. */
+export function quarterEndOf(q: number, startMs: number, endMs: number): number {
+  return Math.min(endMs, nextFiscalQuarterStartMs(quarterStartOf(q, startMs, endMs)));
 }

@@ -2,7 +2,7 @@ import { API_COLS, API_SHEET_LABELS } from "./excelLayout";
 import { toPng } from "html-to-image";
 import type { API, Reactor, ScheduleResult, StageMaster } from "../types";
 import type { WeekBucket } from "./dates";
-import { fmtDateTime } from "./dates";
+import { fiscalQuarterIndex, fiscalQuarterMonths, fmtDateTime } from "./dates";
 import { buildStageKindMap } from "./stageKind";
 
 /** Trigger a CSV download given headers + rows. */
@@ -439,21 +439,17 @@ export function buildGanttGridSheets(
   // Per-day date helper.
   const dayDate = (i: number) => new Date(fyStartMs + i * dayMs);
 
-  // Quarter bands across the day columns — split the window into 4 equal
-  // slices, labelled with the month range each spans.
+  // Quarter bands across the day columns — fiscal quarters of 3 calendar
+  // months (Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar).
   const quarterLabels: string[] = [];
   const quarterSpans: number[] = [];
-  if (totalDays > 0) {
-    const monthOf = (i: number) =>
-      dayDate(i).toLocaleString("en-US", { month: "short" });
-    const sliceSize = Math.max(1, Math.ceil(totalDays / 4));
-    for (let q = 0; q < 4; q++) {
-      const a = q * sliceSize;
-      const b = Math.min(totalDays, a + sliceSize);
-      if (a >= totalDays) break;
-      quarterSpans.push(b - a);
-      quarterLabels.push(`Q${q + 1} · ${monthOf(a)}-${monthOf(b - 1)}`);
-    }
+  for (let i = 0; i < totalDays; ) {
+    const q = fiscalQuarterIndex(dayDate(i).getTime());
+    let j = i + 1;
+    while (j < totalDays && fiscalQuarterIndex(dayDate(j).getTime()) === q) j++;
+    quarterSpans.push(j - i);
+    quarterLabels.push(`Q${q + 1} · ${fiscalQuarterMonths(q).replace("–", "-")}`);
+    i = j;
   }
   // Date-wise column header: one label per calendar day as "dd/MM/yy",
   // e.g. 01/04/26, 02/04/26, … across all ~365 days.

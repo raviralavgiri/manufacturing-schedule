@@ -1,6 +1,13 @@
 /**
  * Calendar time buckets shared by the Dashboard charts and panels.
  */
+import {
+  fiscalQuarterIndex,
+  fiscalQuarterMonths,
+  fiscalQuarterStartMs,
+  nextFiscalQuarterStartMs,
+} from "./dates";
+
 export type Granularity = "monthly" | "quarterly" | "yearly";
 
 export interface Bucket {
@@ -16,7 +23,7 @@ export interface Bucket {
 
 /**
  * Buckets covering [startMs, endMs]. Monthly / yearly follow calendar
- * boundaries; quarterly = the four equal quarters of the window.
+ * boundaries; quarterly = fiscal quarters (Q1 Apr–Jun … Q4 Jan–Mar).
  */
 export function buildBuckets(
   gran: Granularity,
@@ -62,21 +69,23 @@ export function buildBuckets(
     return out;
   }
 
-  // gran === "quarterly" — buckets are derived from the plan-window
-  // slicer (see quarterIn). We still create 4 buckets here so the chart
-  // renders with the correct labels; the actual index lookup uses
-  // quarterIn().
-  const qSpan = (endMs - startMs) / 4;
-  for (let i = 0; i < 4; i++) {
-    const s = startMs + i * qSpan;
-    const e = i === 3 ? endMs : startMs + (i + 1) * qSpan - 1;
+  // gran === "quarterly" — fiscal quarters of 3 calendar months (Q1 Apr–Jun,
+  // Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar), clipped to the window.
+  let qs = fiscalQuarterStartMs(startMs);
+  while (qs <= endMs) {
+    const next = nextFiscalQuarterStartMs(qs);
+    const q = fiscalQuarterIndex(qs);
+    const s = Math.max(startMs, qs);
+    const e = Math.min(endMs, next - 1);
+    const d = new Date(qs);
     out.push({
-      key: `Q${i + 1}`,
-      label: `Q${i + 1}`,
-      sub: `${new Date(s).toLocaleString("en-US", { month: "short" })}–${new Date(e).toLocaleString("en-US", { month: "short" })}`,
+      key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-Q${q + 1}`,
+      label: `Q${q + 1}`,
+      sub: `${fiscalQuarterMonths(q)} ${String(d.getFullYear()).slice(2)}`,
       startMs: s,
       endMs: e,
     });
+    qs = next;
   }
   return out;
 }

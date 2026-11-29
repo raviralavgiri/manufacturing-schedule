@@ -23,6 +23,8 @@ import {
   campaignSizes,
   isCampaignMode,
   quarterIndexIn,
+  quarterStartOf,
+  quarterEndOf,
   sinkStageIds,
 } from "./campaigns";
 
@@ -205,11 +207,11 @@ export function buildCampaignReport(
   options: { computeEarliest?: boolean } = {}
 ): CampaignReport {
   const computeEarliest = options.computeEarliest !== false;
-  const qLen = (planWindow.endMs - planWindow.startMs) / QUARTER_COUNT;
+  // Fiscal quarters (Q1 Apr–Jun … Q4 Jan–Mar) as they occur in the plan window.
   const quarters = Array.from({ length: QUARTER_COUNT }, (_, q) => ({
     label: `Q${q + 1}`,
-    startMs: planWindow.startMs + q * qLen,
-    endMs: planWindow.startMs + (q + 1) * qLen,
+    startMs: quarterStartOf(q, planWindow.startMs, planWindow.endMs),
+    endMs: quarterEndOf(q, planWindow.startMs, planWindow.endMs),
   }));
 
   const batchesByStage = new Map<string, BatchScheduleEntry[]>();

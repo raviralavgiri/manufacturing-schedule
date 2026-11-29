@@ -79,7 +79,8 @@ Yellow cells are inputs: edit any of them and the whole schedule recalculates wi
 | **PCO** (Product Change Over) | Cleaning time needed before a reactor switches to a different product or stage. |
 | **Campaign cleaning** | A cleaning that's forced when the same product runs continuously on a reactor for more than 34 days. |
 | **Block / cleanroom** | A production block groups reactors. Reactors classed **CL** are cleanroom reactors; **INT** are intermediate reactors. |
-| **Campaign** | A group of final-stage batches made together. With 4 campaigns per year, there is one campaign per quarter. |
+| **Campaign** | A group of final-stage batches made together in one continuous run. With 4 campaigns per year, there is one campaign per quarter. |
+| **Quarter** | A fiscal quarter of 3 calendar months: **Q1** Apr–Jun, **Q2** Jul–Sep, **Q3** Oct–Dec, **Q4** Jan–Mar. |
 | **FY / Ovr** | A batch inside its API's plan window is **FY**; one that spills outside is **Ovr** (overflow). |
 
 ---
@@ -117,11 +118,13 @@ The app recalculates everything whenever an input changes.
 | **Plan window** | A stage never starts before its API's window start, or before its own first-batch date if one is set. |
 
 **Tie-breakers:**
-- **Equal start times:** when two batches could start at the same moment, a final-API batch goes before an intermediate (finished API is what can be dispatched), then the API with the lower **Seq** goes first.
+- **API campaigns first:** once all the intermediate an API campaign needs is booked, the whole campaign is reserved before any further intermediate batches, so nothing cuts into the run.
+- **Equal start times:** when two batches could start at the same moment, the API with the lower **Seq** goes first.
 - **Fewer changeovers:** the scheduler prefers to finish a product's run on a reactor before switching, to avoid extra PCO cleanings.
 
 **Where final stages are placed:**
-- **Default (ASAP, revenue first):** every stage runs forward from the plan-window start. Intermediates start as soon as reactors are free, and each final-API batch starts as soon as enough intermediate has cleared analysis, so finished API is ready to dispatch and invoice as early as possible. There is no left/right alignment and no per-quarter cap.
+- **Default (ASAP, revenue first):** every stage runs forward from the plan-window start. Intermediates start as soon as reactors are free. There is no left/right alignment and no per-quarter cap.
+- **API stage: one campaign in one shot.** The final (API) stage runs each campaign back-to-back at BCF cadence with no gaps. It starts as late as needed so that the **last** API batch starts right after the **last** intermediate batch it needs is QC-released. That is the earliest finish that keeps the run continuous. The cleanroom reactors must be free for the whole run, so on a shared cleanroom one API's campaign follows another's. Only the mandatory 34-day campaign cleaning and maintenance can break a run. Without **Camp/yr**, all of an API's final batches form one campaign.
 - **Campaign mode:** an API with **Camp/yr** set is planned by quarter instead (see [section 7](#7-campaign-planning-by-quarter)).
 
 The result is clash-free by design; the **Clash Report** confirms it.
@@ -163,7 +166,7 @@ Fork (one start, several products)
 
 Use this when products run in campaigns spread over the year, often sharing a cleanroom.
 
-- **Camp/yr** (APIs tab): the number of campaigns per year. The final stage's batches are split evenly into that many campaigns. For example, 4 campaigns gives one per quarter, with each campaign starting in its quarter.
+- **Camp/yr** (APIs tab): the number of campaigns per year. The final stage's batches are split evenly into that many campaigns. For example, 4 campaigns gives one per quarter (Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar). Each campaign starts no earlier than its quarter, runs in one shot, and starts as soon as its intermediates allow.
 - **Q split** (optional): a custom spread such as `2,0,1,1` (Q1–Q4). It must add up to Camp/yr.
 - **Intermediates:** in campaign mode, intermediates run as early as material and equipment allow, so they're ready in good time.
 - **Campaign sequence** (Q-Plan tab): for each cleanroom and quarter, set the order APIs run in, e.g. Q3 = API3 → API2 → API4 → API1. A later API waits until the earlier ones' campaigns are booked. Blank = automatic order.

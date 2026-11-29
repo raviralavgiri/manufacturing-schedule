@@ -27,8 +27,8 @@ export interface WeekBucket {
  * Compute weekly buckets between two timestamps. Anchors EXACTLY at
  * `startMs` — does not snap back to the Monday of that week — so the chart
  * never displays dates before the user's plan start. Subsequent buckets are
- * 7 days each. The range is divided evenly into 4 quarters (Q1..Q4)
- * regardless of calendar months.
+ * 7 days each. Each week carries the fiscal quarter of its first day
+ * (Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar).
  */
 export function computeWeeks(startMs: number, endMs: number): WeekBucket[] {
   if (endMs <= startMs) return [];
@@ -42,13 +42,8 @@ export function computeWeeks(startMs: number, endMs: number): WeekBucket[] {
     const startTime = startMs + i * MS_PER_WEEK;
     const start = new Date(startTime);
     const end = addDays(start, 6);
-    // Quarter = which 25%-bucket this week falls in
-    const ratio = (i + 0.5) / totalWeeks;
-    const q = (ratio < 0.25 ? 1 : ratio < 0.5 ? 2 : ratio < 0.75 ? 3 : 4) as
-      | 1
-      | 2
-      | 3
-      | 4;
+    // Fiscal quarter (Q1 Apr–Jun … Q4 Jan–Mar) of the week's first day.
+    const q = (fiscalQuarterIndex(startTime) + 1) as 1 | 2 | 3 | 4;
     out.push({
       index: i,
       start,
@@ -130,4 +125,30 @@ export function hoursToMs(h: number): number {
 
 export function diffHours(aMs: number, bMs: number): number {
   return differenceInHours(new Date(bMs), new Date(aMs));
+}
+
+// ─── Fiscal quarters (3 calendar months each) ───────────────────────────────
+// Q1 = Apr–Jun · Q2 = Jul–Sep · Q3 = Oct–Dec · Q4 = Jan–Mar.
+
+/** Fiscal quarter index (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) of a timestamp. */
+export function fiscalQuarterIndex(ms: number): number {
+  return Math.floor(((new Date(ms).getMonth() + 9) % 12) / 3);
+}
+
+/** Month-range label of fiscal quarter `q` (0..3), e.g. "Apr–Jun". */
+export function fiscalQuarterMonths(q: number): string {
+  return ["Apr–Jun", "Jul–Sep", "Oct–Dec", "Jan–Mar"][q] ?? "";
+}
+
+/** First ms of the fiscal quarter that contains `ms`. */
+export function fiscalQuarterStartMs(ms: number): number {
+  const d = new Date(ms);
+  const m = d.getMonth();
+  return new Date(d.getFullYear(), m - (((m + 9) % 12) % 3), 1).getTime();
+}
+
+/** First ms of the fiscal quarter AFTER the one that contains `ms`. */
+export function nextFiscalQuarterStartMs(ms: number): number {
+  const d = new Date(fiscalQuarterStartMs(ms));
+  return new Date(d.getFullYear(), d.getMonth() + 3, 1).getTime();
 }

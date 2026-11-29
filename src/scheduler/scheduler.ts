@@ -22,6 +22,7 @@ import {
   isCampaignMode,
   quarterIndexIn,
   quarterRankOf,
+  quarterStartOf,
   sinkStageIds,
 } from "./campaigns";
 import { buildReactorBlockMap, resolveApiBlock } from "../utils/apiOrder";
@@ -63,6 +64,13 @@ const CAMPAIGN_MAX_MS = 34 * 24 * 3600 * 1000;
  * for longer than this horizon, the switch is allowed (preventing starvation).
  */
 const CAMPAIGN_SWITCH_PENALTY_MS = 90 * 24 * 3600 * 1000;
+
+/**
+ * Ordering offset that puts a ready API (final-stage) campaign ahead of every
+ * intermediate candidate, so its whole run is reserved before other bookings
+ * can cut into it. Larger than any realistic span of plan timestamps.
+ */
+const API_CAMPAIGN_PRIORITY_MS = 1e15;
 
 /**
  * Equipment-availability sequencer — TRAIN model + PCO + 30-day campaign cap.
@@ -337,12 +345,6 @@ export function runScheduler(
     a.stages.forEach((s) => stageBatchAnalysisEnds.set(s.id, []))
   );
 
-  // Per-stage placement counts per quarter [Q0..Q3] for the soft per-quarter
-  // cap (≈ planned/4 each). Incremented in commitBatch, read in recompute.
-  const stageQuarterlyBooked = new Map<string, number[]>();
-  apis.forEach((a) =>
-    a.stages.forEach((s) => stageQuarterlyBooked.set(s.id, [0, 0, 0, 0]))
-  );
 
   // Cycle gate (cross-reactor): for each stage, the last booked batch's start.
   // The next batch of the same stage cannot start before
@@ -733,10 +735,13 @@ export function runScheduler(
   //   • null when a predecessor hasn't booked m batches YET (book it first), or
   //   • (fallback mode) the predecessor's LAST approval when it can never
   //     supply m batches — avoids a deadlock on a cascade-rounding shortfall.
-  const materialReadyTime = (rt: StageRT, fallback: boolean): number | null => {
+  const materialReadyTime = (
+    rt: StageRT,
+    fallback: boolean,
+    K: number = rt.booked + 1 // 1-based batch number to gate
+  ): number | null => {
     const preds = predStagesById.get(rt.stage.id) ?? [];
     if (preds.length === 0) return rt.firstStartMs;
-    const K = rt.booked + 1;
     const required = K * rt.inputPerBatch;
     let matTime = rt.firstStartMs;
     for (const P of preds) {
@@ -807,8 +812,7 @@ export function runScheduler(
   const campaignFloorOf = (rt: StageRT): number => {
     if (!rt.campaignMode || !rt.isSink) return -Infinity;
     const c = campaignOf(rt, rt.booked);
-    const q = rt.campaignTargets[c] ?? 0;
-    return rt.apiStart + ((rt.apiEnd - rt.apiStart) / 4) * q;
+    return quarterStartFor(rt, rt.campaignTargets[c] ?? 0);
   };
 
   /**
@@ -908,15 +912,6 @@ export function runScheduler(
     ends.splice(qi, 0, analysisEndMs);
     stageLastBatchStart.set(stage.id, startMs);
 
-    // Tally this placement into its quarter bucket (soft per-quarter cap).
-    const qLenC = (rt.apiEnd - rt.apiStart) / 4;
-    const qIdxC =
-      qLenC > 0
-        ? Math.max(0, Math.min(3, Math.floor((startMs - rt.apiStart) / qLenC)))
-        : 0;
-    const qArrC = stageQuarterlyBooked.get(stage.id);
-    if (qArrC) qArrC[qIdxC]++;
-
     const cleaningBeforeMs = cleaningKind === "none" ? 0 : rt.pcoMs;
     allBatches.push({
       batchId: `${stage.stageName.replace(/\s+/g, "")}#${String(batchNo).padStart(3, "0")}`,
@@ -974,26 +969,14 @@ export function runScheduler(
     return prev !== undefined ? prev + rt.bcfMs : -Infinity;
   };
 
-  // ─ Per-quarter cap (disabled: ASAP / revenue-first) ───────────────────────
   // There is NO per-quarter cap: holding a batch back to a later quarter would
   // delay finished API (and revenue) while intermediate and equipment are
-  // already available. Every stage takes all its batches as early as material,
-  // equipment and BCF allow. Campaign mode distributes final-stage batches by
-  // the campaign's target quarter instead (campaignFloorOf). The limit is kept
-  // as a function because the campaign-switch penalty reads it.
-  const perQuarterLimitOf = (rt: StageRT): number => rt.planned;
+  // already available. Campaign mode places final-stage campaigns by their
+  // target fiscal quarter instead (campaignFloorOf).
 
-  const quarterLenOf = (rt: StageRT): number => {
-    const span = rt.apiEnd - rt.apiStart;
-    return span > 0 ? span / 4 : 0;
-  };
-
-  /** Quarter index (0..3) that a timestamp falls in within rt's API window. */
-  const quarterOfTime = (rt: StageRT, ms: number): number => {
-    const qLen = quarterLenOf(rt);
-    if (qLen <= 0) return 0;
-    return Math.max(0, Math.min(3, Math.floor((ms - rt.apiStart) / qLen)));
-  };
+  /** Start (ms) of fiscal quarter q (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) in rt's API window. */
+  const quarterStartFor = (rt: StageRT, q: number): number =>
+    quarterStartOf(q, rt.apiStart, rt.apiEnd);
 
   type Cand = { startMs: number; reactors: string[]; cleaningKind: CleanKind } | null;
 
@@ -1042,16 +1025,79 @@ export function runScheduler(
       cand.set(rt.stage.id, null); // waits for an earlier-sequenced campaign
       return;
     }
-    // ASAP: the batch starts as soon as its material is QC-released, its BCF
-    // cadence allows and a reactor train is free — no quarter deferral.
-    const earliest = Math.max(
-      matTime + bufferMs,
+    const floors = Math.max(
       rt.firstStartMs,
       bcfGateOf(rt),
       campaignFloorOf(rt),
       seqGate
     );
-    cand.set(rt.stage.id, findBestSlot(rt, earliest));
+    if (rt.isSink) {
+      cand.set(rt.stage.id, apiCampaignSlot(rt, floors));
+      return;
+    }
+    // Intermediate (ASAP): the batch starts as soon as its material is
+    // QC-released, its BCF cadence allows and a reactor train is free.
+    cand.set(rt.stage.id, findBestSlot(rt, Math.max(matTime + bufferMs, floors)));
+  };
+
+  // ─ API stage: one campaign in one shot ─────────────────────────────────────
+  // A final (API) stage campaign runs back-to-back at BCF cadence with no gaps.
+  // It waits until every intermediate batch the campaign needs is booked, then
+  // starts at the latest of
+  //   release(material for batch j) − j × BCF      for j = 0 … n−1
+  // so the LAST API batch starts right when the last intermediate it needs is
+  // QC-released — the earliest finish that keeps the campaign continuous. The
+  // API reactors must also be free of other products for the whole run; if
+  // not, the run moves past the conflicting booking. Maintenance and the
+  // 34-day campaign cleaning still interrupt a run where they fall.
+
+  /** 1-based number of the last batch in the campaign that batch index k (0-based) belongs to. */
+  const campaignEndOf = (rt: StageRT, k: number): number => {
+    if (!rt.campaignMode) return rt.planned; // no Camp/yr → one campaign
+    const c = campaignOf(rt, k);
+    let acc = 0;
+    for (let i = 0; i <= c; i++) acc += rt.campaignSizes[i] ?? 0;
+    return Math.min(rt.planned, acc);
+  };
+
+  /**
+   * Latest cycle end of another product's booking that would interrupt a run
+   * of this stage on `reactors` over [startMs, runEndMs) (its PCO included),
+   * or null when the reactors are free for the whole run.
+   */
+  const runConflictEnd = (
+    rt: StageRT,
+    reactors: string[],
+    startMs: number,
+    runEndMs: number
+  ): number | null => {
+    let worst: number | null = null;
+    for (const rid of reactors)
+      for (const s of reactorBookings.get(rid) ?? []) {
+        if (s.apiId === rt.api.id && s.stageId === rt.stage.id) continue;
+        if (s.cycleEndMs <= startMs || s.startMs - s.pcoMs >= runEndMs) continue;
+        if (worst === null || s.cycleEndMs > worst) worst = s.cycleEndMs;
+      }
+    return worst;
+  };
+
+  /** First-batch slot of the API stage's next campaign, or null while its intermediates are not all booked. */
+  const apiCampaignSlot = (rt: StageRT, floors: number): Cand => {
+    const kEnd = campaignEndOf(rt, rt.booked);
+    let start = floors;
+    for (let K = rt.booked + 1; K <= kEnd; K++) {
+      const mt = materialReadyTime(rt, false, K);
+      if (mt === null) return null; // an intermediate batch is not booked yet
+      start = Math.max(start, mt + bufferMs - (K - rt.booked - 1) * rt.bcfMs);
+    }
+    const runMs = (kEnd - rt.booked - 1) * rt.bcfMs + rt.cycleMs;
+    let slot = findBestSlot(rt, start);
+    for (let guard = 0; guard < 200; guard++) {
+      const conflictEnd = runConflictEnd(rt, slot.reactors, slot.startMs, slot.startMs + runMs);
+      if (conflictEnd === null || conflictEnd <= slot.startMs) break;
+      slot = findBestSlot(rt, conflictEnd);
+    }
+    return slot;
   };
 
   // Commit a placement, then invalidate exactly the stages whose earliest
@@ -1077,6 +1123,29 @@ export function runScheduler(
         dirty.add(other.stage.id);
   };
 
+  /**
+   * After the first batch of an API campaign is placed, book the rest of that
+   * campaign straight away at BCF cadence so no other product can cut into
+   * the run. Returns the number of batches booked.
+   */
+  const bookRestOfCampaign = (rt: StageRT): number => {
+    const kEnd = campaignEndOf(rt, rt.booked - 1);
+    let n = 0;
+    while (rt.booked < kEnd) {
+      const mt = materialReadyTime(rt, true) ?? rt.firstStartMs;
+      const earliest = Math.max(
+        mt + bufferMs,
+        rt.firstStartMs,
+        bcfGateOf(rt),
+        campaignFloorOf(rt),
+        sequenceGateOf(rt) ?? -Infinity
+      );
+      place(rt, findBestSlot(rt, earliest));
+      n++;
+    }
+    return n;
+  };
+
   // ─ PCO-minimisation helper ────────────────────────────────────────────────
   /**
    * Returns the "effective" start time used for candidate comparison.
@@ -1096,7 +1165,6 @@ export function runScheduler(
     // A train switch causes a PCO if ANY of its reactors carries a different
     // active campaign. Penalise when any such campaign still owes batches in
     // this (or an earlier) quarter — keeps each API consolidated per quarter.
-    const candQ = quarterOfTime(rt, c.startMs);
     const wouldPenalise = (active: { apiId: string; stageId: string }): boolean => {
       if (active.apiId === rt.api.id && active.stageId === rt.stage.id)
         return false; // same campaign — no penalty
@@ -1107,21 +1175,14 @@ export function runScheduler(
         if (srt.campaignMode) {
           // Intermediate: keep the reactor until the stage is complete
           // (earliest intermediate completion). Final stage: it still owes
-          // work while its next campaign targets this quarter or earlier.
+          // work while its next campaign's target quarter has already begun.
           if (!srt.isSink) return true;
           const nextQ = srt.campaignTargets[campaignOf(srt, srt.booked)] ?? 0;
-          return nextQ <= candQ;
+          return quarterStartFor(srt, nextQ) <= c.startMs;
         }
-        // Earliest quarter the active campaign can still place a batch in,
-        // given the soft per-quarter cap (greedy fills the lowest open quarter
-        // first). If that quarter is the candidate's quarter or earlier, the
-        // active campaign still owes work here → keep it consolidated (penalise
-        // the switch). Once its current-quarter quota is met, the switch is free.
-        const aLimit = perQuarterLimitOf(srt);
-        const aBooked = stageQuarterlyBooked.get(srt.stage.id) ?? [0, 0, 0, 0];
-        let aNextQ = 0;
-        while (aNextQ < 3 && aBooked[aNextQ] >= aLimit) aNextQ++;
-        return aNextQ <= candQ;
+        // Non-campaign API: the active stage still owes batches → keep it
+        // consolidated on this reactor (penalise the switch).
+        return true;
       });
     };
     const penalise = c.reactors.some((rid) => {
@@ -1153,9 +1214,11 @@ export function runScheduler(
       if (rt.booked >= rt.planned) continue;
       const c = cand.get(rt.stage.id);
       if (!c) continue;
-      // Use campaign-penalty-adjusted effective start for comparison so the
-      // scheduler finishes the active campaign before switching to a new one.
-      const cEff = effectiveStartOf(rt, c);
+      // An API campaign whose intermediates are all booked is reserved first
+      // (whole run at once), so other products can't cut into it. Otherwise
+      // use the campaign-penalty-adjusted effective start so the scheduler
+      // finishes the active campaign before switching to a new one.
+      const cEff = rt.isSink ? c.startMs - API_CAMPAIGN_PRIORITY_MS : effectiveStartOf(rt, c);
       if (
         best === null ||
         cEff < bestEff ||
@@ -1188,11 +1251,13 @@ export function runScheduler(
       );
       place(fb, findBestSlot(fb, earliest));
       remainingBatches--;
+      if (fb.isSink) remainingBatches -= bookRestOfCampaign(fb);
       continue;
     }
 
     place(bestRt, best);
     remainingBatches--;
+    if (bestRt.isSink) remainingBatches -= bookRestOfCampaign(bestRt);
   }
 
   allBatches.sort((a, b) => a.startMs - b.startMs);
