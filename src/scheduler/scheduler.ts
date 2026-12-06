@@ -125,10 +125,11 @@ const API_CAMPAIGN_PRIORITY_MS = 1e15;
  * Reactor analysis windows (analysisHours) DO NOT lock the reactor — they
  * only delay the next stage of the SAME API.
  */
-export function runScheduler(
+function runSchedulerPass(
   apis: API[],
   reactors: Reactor[],
-  planWindow?: PlanWindow
+  planWindow: PlanWindow | undefined,
+  reservations: RunReservation[]
 ): ScheduleResult {
   // Per-API plan windows are authoritative now; the project-level planWindow
   // arg is used only to anchor the weekly-occupancy heatmap range. We derive
@@ -336,6 +337,28 @@ export function runScheduler(
       : NO_SEQUENCE;
   const apiIndexById = new Map(apisInOrder.map((a, i) => [a.id, i]));
 
+  // ─ Seq-priority run reservations (see runScheduler) ─────────────────────
+  // A reservation keeps a sequenced API's continuous API run free of products
+  // that come LATER in the same block's production sequence. The owning API,
+  // earlier-sequenced APIs and unsequenced APIs are not affected.
+  const apiById = new Map(apis.map((a) => [a.id, a]));
+  const blockOfApi = (() => {
+    const rb = buildReactorBlockMap(reactors);
+    return new Map(apis.map((a) => [a.id, resolveApiBlock(a, rb)]));
+  })();
+  const reservationsByReactor = new Map<string, RunReservation[]>();
+  for (const rv of reservations)
+    for (const rid of rv.reactorIds)
+      reservationsByReactor.set(rid, [...(reservationsByReactor.get(rid) ?? []), rv]);
+  const reservationBlocks = (rv: RunReservation, apiId: string): boolean => {
+    if (apiId === rv.apiId) return false;
+    const api = apiById.get(apiId);
+    if (!api) return false;
+    const seq = sequenceOf(api);
+    if (seq === NO_SEQUENCE || seq <= rv.seq) return false;
+    return blockOfApi.get(apiId) === rv.block;
+  };
+
   // Per-stage APPROVED-output timeline: each stage's booked-batch analysisEnd
   // (= QC-done) times, kept SORTED ascending. The material gate reads the
   // m-th element to learn when cumulative approved output crosses a threshold
@@ -464,6 +487,17 @@ export function runScheduler(
       if (mw.startMs >= t + cycleMs) break;
       if (mw.endMs > advance) advance = mw.endMs;
       break;
+    }
+    if (advance > t) return { ok: false, kind: "none", nextTry: advance };
+
+    // Seq priority: a higher-priority API's reserved run window is closed to
+    // lower-priority products — including the PCO the API needs before its
+    // run and the PCO the other product needs after it.
+    for (const rv of reservationsByReactor.get(rid) ?? []) {
+      if (!reservationBlocks(rv, newApiId)) continue;
+      const reopen = rv.endMs + newPcoMs;
+      if (t < reopen && t + cycleMs > rv.startMs - rv.pcoMs && reopen > advance)
+        advance = reopen;
     }
     if (advance > t) return { ok: false, kind: "none", nextTry: advance };
 
@@ -1308,4 +1342,170 @@ export function runScheduler(
     reactorUsage,
     weeklyReactorOccupancy,
   };
+}
+
+// ─── Seq-priority run reservations ───────────────────────────────────────────
+//
+// An API's final stage runs as ONE continuous campaign, reserved only once all
+// its intermediate batches are booked. By then a product that comes later in
+// the block's production sequence may already hold the API reactors, pushing
+// the whole run back (seen: SD809 Seq 1 waited ~7 weeks behind Seq 5 stages).
+//
+// Fix: schedule once, then for every sequenced (non-Camp/yr) API whose run
+// started later than its intermediates allow, compute the ideal gap-free run
+// window from the simulated QC-release times of its input stages, and
+// schedule again with that window closed to later-sequenced products of the
+// same block. Repeat until the windows settle (at most MAX_PASSES runs).
+
+interface RunReservation {
+  /** API that owns the run. */
+  apiId: string;
+  stageId: string;
+  seq: number;
+  block: string;
+  /** Primary reactors of the API stage's train. */
+  reactorIds: string[];
+  /** First API batch start … last API batch cycle end. */
+  startMs: number;
+  endMs: number;
+  /** Changeover the API stage needs before its first batch. */
+  pcoMs: number;
+}
+
+const MAX_PASSES = 4;
+const RESERVE_TOLERANCE_MS = 3600 * 1000;
+
+function computeReservations(
+  apis: API[],
+  reactors: Reactor[],
+  result: ScheduleResult,
+  alreadyReserved: Set<string>
+): RunReservation[] {
+  const out: RunReservation[] = [];
+  const reactorIds = new Set(reactors.map((r) => r.id));
+  const blockMap = buildReactorBlockMap(reactors);
+  const batchesByStage = new Map<string, BatchScheduleEntry[]>();
+  for (const b of result.batches)
+    batchesByStage.set(b.stageId, [...(batchesByStage.get(b.stageId) ?? []), b]);
+
+  for (const api of apis) {
+    const seq = api.productionSequence;
+    if (typeof seq !== "number" || !Number.isFinite(seq)) continue;
+    if (isCampaignMode(api)) continue; // Camp/yr runs keep their quarter logic
+    const stageById = new Map(api.stages.map((s) => [s.id, s]));
+    for (const sinkId of sinkStageIds(api)) {
+      const s = stageById.get(sinkId);
+      const fin = [...(batchesByStage.get(sinkId) ?? [])].sort((a, b) => a.startMs - b.startMs);
+      if (!s || fin.length === 0) continue;
+      const bcfMs = hoursToMs(s.bcfHours);
+      const cycleMs = hoursToMs(s.bctHours > 0 ? s.bctHours : s.bcfHours);
+      const inputPerBatch = s.inputKgPerBatch > 0 ? s.inputKgPerBatch : s.batchSizeKg;
+      const preds = (s.inputStageIds ?? [])
+        .map((id) => stageById.get(id))
+        .filter((p): p is StageMaster => !!p)
+        .map((p) => ({
+          outPer: p.batchSizeKg > 0 ? p.batchSizeKg : 1,
+          ends: (batchesByStage.get(p.id) ?? []).map((b) => b.analysisEndMs).sort((a, b) => a - b),
+        }))
+        .filter((p) => p.ends.length > 0);
+
+      let start =
+        typeof s.firstBatchStartMs === "number" && Number.isFinite(s.firstBatchStartMs)
+          ? s.firstBatchStartMs
+          : api.window && Number.isFinite(api.window.startMs)
+          ? api.window.startMs
+          : FY_START_MS;
+      for (let K = 1; K <= fin.length; K++) {
+        for (const p of preds) {
+          const m = Math.max(1, Math.ceil((K * inputPerBatch) / p.outPer));
+          const release = p.ends[Math.min(m, p.ends.length) - 1];
+          start = Math.max(start, release - (K - 1) * bcfMs);
+        }
+      }
+      const late = fin[0].startMs > start + RESERVE_TOLERANCE_MS;
+      if (!late && !alreadyReserved.has(sinkId)) continue;
+      out.push({
+        apiId: api.id,
+        stageId: sinkId,
+        seq,
+        block: resolveApiBlock(api, blockMap),
+        reactorIds: s.reactorPool.filter((rid) => reactorIds.has(rid)),
+        startMs: start,
+        endMs: start + (fin.length - 1) * bcfMs + cycleMs,
+        pcoMs: hoursToMs(s.pcoHours >= 0 ? s.pcoHours : 0),
+      });
+    }
+  }
+  return out;
+}
+
+const sameWindows = (a: RunReservation[], b: RunReservation[]): boolean =>
+  a.length === b.length &&
+  a.every((x) => {
+    const y = b.find((r) => r.stageId === x.stageId);
+    return (
+      !!y &&
+      Math.abs(x.startMs - y.startMs) <= RESERVE_TOLERANCE_MS &&
+      Math.abs(x.endMs - y.endMs) <= RESERVE_TOLERANCE_MS
+    );
+  });
+
+/**
+ * Schedule every API's batches (see the module comment above runSchedulerPass
+ * for the rules), then re-run with Seq-priority run reservations so an
+ * earlier-sequenced API's continuous API run isn't pushed back by products
+ * later in the same block's sequence.
+ */
+export function runScheduler(
+  apis: API[],
+  reactors: Reactor[],
+  planWindow?: PlanWindow
+): ScheduleResult {
+  let result = runSchedulerPass(apis, reactors, planWindow, []);
+  let best = result;
+  let reservations = computeReservations(apis, reactors, result, new Set());
+  for (let pass = 1; pass < MAX_PASSES && reservations.length > 0; pass++) {
+    result = runSchedulerPass(apis, reactors, planWindow, reservations);
+    if (betterBySequence(apis, result, best)) best = result;
+    const next = computeReservations(
+      apis,
+      reactors,
+      result,
+      new Set(reservations.map((r) => r.stageId))
+    );
+    if (sameWindows(next, reservations)) break;
+    reservations = next;
+  }
+  return best;
+}
+
+/**
+ * True when `a` is better than `b` in production-sequence order: compare the
+ * API QC-release date (last final-stage batch) of each API, lowest Seq first
+ * (unsequenced APIs last); the first API whose date differs by more than an
+ * hour decides. Earlier is better. Ties keep `b`.
+ */
+function betterBySequence(apis: API[], a: ScheduleResult, b: ScheduleResult): boolean {
+  const seqOf = (x: API) =>
+    typeof x.productionSequence === "number" && Number.isFinite(x.productionSequence)
+      ? x.productionSequence
+      : Number.MAX_SAFE_INTEGER;
+  const ordered = [...apis].sort((x, y) => seqOf(x) - seqOf(y) || x.id.localeCompare(y.id));
+  const doneOf = (r: ScheduleResult) => {
+    const m = new Map<string, number>();
+    for (const bt of r.batches) m.set(bt.stageId, Math.max(m.get(bt.stageId) ?? -Infinity, bt.analysisEndMs));
+    return m;
+  };
+  const da = doneOf(a);
+  const db = doneOf(b);
+  for (const api of ordered) {
+    let ta = -Infinity;
+    let tb = -Infinity;
+    for (const sid of sinkStageIds(api)) {
+      ta = Math.max(ta, da.get(sid) ?? -Infinity);
+      tb = Math.max(tb, db.get(sid) ?? -Infinity);
+    }
+    if (Math.abs(ta - tb) > RESERVE_TOLERANCE_MS) return ta < tb;
+  }
+  return false;
 }
