@@ -222,6 +222,13 @@ Leave **Camp/yr** blank to keep the default ASAP scheduling.
 
 **Export** (header button) creates a workbook with the input sheets (re-importable) plus the Schedule, No. of Batches and Gantt sheets. **Import** reads the three input sheets back.
 
+**Dynamic Gantt sheet:** an interactive Gantt chart that Excel draws itself (no macros):
+
+- **Filters** (yellow cells): Block, API, Stage and Reactor. The chart lists only the matching batches; set a filter back to `All` to clear it.
+- **Timeline start** scrolls the chart; **Days / column** zooms it (1 = daily, 7 = weekly, 30 = monthly).
+- Bars are coloured by API, and today's column is shaded.
+- Change a Start or End date on the **Gantt Data** sheet and the bar moves.
+
 **API sheet** (data from row 6; columns follow the APIs tab):
 
 | B | C | D | E | F | G | H | I | J | K | L |

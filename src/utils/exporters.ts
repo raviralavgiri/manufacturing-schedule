@@ -4,6 +4,7 @@ import type { API, Reactor, ScheduleResult, StageMaster } from "../types";
 import type { WeekBucket } from "./dates";
 import { fiscalQuarterIndex, fiscalQuarterMonths, fmtDateTime } from "./dates";
 import { buildStageKindMap } from "./stageKind";
+import { addDynamicGanttSheets } from "./dynamicGantt";
 
 /** Trigger a CSV download given headers + rows. */
 export function downloadCsv(
@@ -306,6 +307,8 @@ export async function downloadGanttGridAsXls(
   const wb = new ExcelJS.Workbook();
   wb.creator = "Pharma Planner";
   wb.created = new Date();
+  // Recalculate formulas (Dynamic Gantt dates) when the file is opened.
+  wb.calcProperties = { fullCalcOnLoad: true };
   if (workbookSpec.subtitle) {
     wb.description = workbookSpec.subtitle;
   }
@@ -1096,6 +1099,9 @@ export async function buildGlobalWorkbook(
     data.reactors,
     data.apis
   );
+
+  // 2a. Dynamic Gantt (+ its Gantt Data sheet) — filterable, formula-driven
+  addDynamicGanttSheets(wb, data.schedule, data.apis, data.reactors);
 
   // 2b. No. of Batches — cascade material balance
   renderNoBatchesSheet(wb.addWorksheet("No. of Batches"), data.apis);
