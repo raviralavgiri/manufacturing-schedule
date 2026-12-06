@@ -54,6 +54,13 @@ export interface Reactor {
   /** First building maintenance date for this reactor's production block (ms).
    *  Building maintenance recurs every 90 days and blocks Cleanroom reactors for 2 days. */
   buildingMaintenanceFirstDateMs?: number;
+  /**
+   * User-set run order of the product stages that share this reactor
+   * (stage ids, first runs first). Strict: a stage may use this reactor only
+   * after every stage before it in the list has finished all its batches
+   * here. Undefined / empty = automatic order. Set from the Gantt chart.
+   */
+  stageSequence?: string[];
 }
 
 export interface StageMaster {

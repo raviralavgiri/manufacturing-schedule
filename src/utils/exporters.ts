@@ -5,6 +5,7 @@ import type { WeekBucket } from "./dates";
 import { fmtDateTime } from "./dates";
 import { buildStageKindMap } from "./stageKind";
 import { addDynamicGanttSheets } from "./dynamicGantt";
+import { formatStageSequence } from "./stageSequence";
 
 /** Trigger a CSV download given headers + rows. */
 export function downloadCsv(
@@ -486,7 +487,7 @@ function renderStagesSheet(sheet: any, apis: API[]): void {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function renderEquipmentSheet(sheet: any, reactors: Reactor[]): void {
+function renderEquipmentSheet(sheet: any, reactors: Reactor[], apis: API[]): void {
   // Headers rows 1–2; data from row 3.
   const cols: [number, string][] = [
     [1, "Sl.No"],
@@ -501,6 +502,7 @@ function renderEquipmentSheet(sheet: any, reactors: Reactor[]): void {
     [10, "PM Duration (days)"],
     [11, "Building Maint. First Date"],
     [12, "Display name"],
+    [13, "Stage sequence"],
   ];
   cols.forEach(([col, lbl]) => {
     const cell = sheet.getRow(2).getCell(col);
@@ -534,6 +536,8 @@ function renderEquipmentSheet(sheet: any, reactors: Reactor[]): void {
       row.getCell(11).numFmt = "yyyy-mm-dd";
     }
     if (r.name && r.name !== r.id) row.getCell(12).value = r.name;
+    if (r.stageSequence?.length)
+      row.getCell(13).value = formatStageSequence(r.stageSequence, apis);
   });
 
   sheet.getColumn(5).width = 16;
@@ -542,6 +546,7 @@ function renderEquipmentSheet(sheet: any, reactors: Reactor[]): void {
   sheet.getColumn(10).width = 12;
   sheet.getColumn(11).width = 16;
   sheet.getColumn(12).width = 16;
+  sheet.getColumn(13).width = 60;
   sheet.views = [{ state: "frozen", ySplit: 2 }];
 }
 
@@ -722,7 +727,7 @@ export async function buildGlobalWorkbook(
   // 1. Re-importable input sheets — names MUST match the importer exactly.
   renderApiSheet(wb.addWorksheet("API"), data.apis);
   renderStagesSheet(wb.addWorksheet("Stages"), data.apis);
-  renderEquipmentSheet(wb.addWorksheet("Master Equipment"), data.reactors);
+  renderEquipmentSheet(wb.addWorksheet("Master Equipment"), data.reactors, data.apis);
 
   // 2. Schedule
   renderScheduleSheet(

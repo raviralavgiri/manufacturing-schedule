@@ -26,6 +26,7 @@ import {
   sinkStageIds,
 } from "./campaigns";
 import { buildReactorBlockMap, resolveApiBlock } from "../utils/apiOrder";
+import { buildSequenceGates } from "../utils/stageSequence";
 
 interface BookedSlot {
   startMs: number;
@@ -350,6 +351,24 @@ function runSchedulerPass(
   for (const rv of reservations)
     for (const rid of rv.reactorIds)
       reservationsByReactor.set(rid, [...(reservationsByReactor.get(rid) ?? []), rv]);
+  // ─ User-set stage run order per reactor (Gantt pop-up), strict ──────────
+  // seqGates: reactor → stage → stages that must finish on that reactor
+  // first. stageWaitsFor: stage → all stages it waits for (any reactor);
+  // seqFollowers: stage → stages waiting for it (to re-check on booking).
+  const seqGates = buildSequenceGates(reactors, apis);
+  const stageWaitsFor = new Map<string, Set<string>>();
+  const seqFollowers = new Map<string, Set<string>>();
+  seqGates.forEach((perStage) =>
+    perStage.forEach((before, sid) => {
+      const w = stageWaitsFor.get(sid) ?? new Set<string>();
+      before.forEach((b) => {
+        w.add(b);
+        seqFollowers.set(b, (seqFollowers.get(b) ?? new Set<string>()).add(sid));
+      });
+      stageWaitsFor.set(sid, w);
+    })
+  );
+
   const reservationBlocks = (rv: RunReservation, apiId: string): boolean => {
     if (apiId === rv.apiId) return false;
     const api = apiById.get(apiId);
@@ -490,11 +509,22 @@ function runSchedulerPass(
     }
     if (advance > t) return { ok: false, kind: "none", nextTry: advance };
 
+    // User-set stage order on this reactor: start only after every earlier
+    // stage's bookings here have finished (its changeover follows via PCO).
+    const mustFollow = seqGates.get(rid)?.get(newStageId);
+    if (mustFollow)
+      for (const slot of slots)
+        if (mustFollow.has(slot.stageId) && slot.cycleEndMs > advance)
+          advance = slot.cycleEndMs;
+    if (advance > t) return { ok: false, kind: "none", nextTry: advance };
+
     // Seq priority: a higher-priority API's reserved run window is closed to
     // lower-priority products — including the PCO the API needs before its
     // run and the PCO the other product needs after it.
     for (const rv of reservationsByReactor.get(rid) ?? []) {
       if (!reservationBlocks(rv, newApiId)) continue;
+      // An explicit user order that puts this stage first on the reactor wins.
+      if (seqGates.get(rid)?.get(rv.stageId)?.has(newStageId)) continue;
       const reopen = rv.endMs + newPcoMs;
       if (t < reopen && t + cycleMs > rv.startMs - rv.pcoMs && reopen > advance)
         advance = reopen;
@@ -1054,6 +1084,14 @@ function runSchedulerPass(
       cand.set(rt.stage.id, null);
       return;
     }
+    // User-set reactor order: wait until every earlier stage is fully booked.
+    for (const sid of stageWaitsFor.get(rt.stage.id) ?? []) {
+      const other = rtByStageId.get(sid);
+      if (other && other.booked < other.planned) {
+        cand.set(rt.stage.id, null);
+        return;
+      }
+    }
     const seqGate = sequenceGateOf(rt);
     if (seqGate === null) {
       cand.set(rt.stage.id, null); // waits for an earlier-sequenced campaign
@@ -1150,6 +1188,8 @@ function runSchedulerPass(
         dirty.add(other.stage.id);
     for (const succ of successorsOfStage.get(stageId) ?? [])
       if (cand.get(succ.stage.id) == null) dirty.add(succ.stage.id);
+    // Stages ordered after this one on a reactor may now be released.
+    for (const sid of seqFollowers.get(stageId) ?? []) dirty.add(sid);
     // A final-stage booking can release the next campaign in the block's
     // quarter sequence.
     if (rt.campaignMode && rt.isSink)

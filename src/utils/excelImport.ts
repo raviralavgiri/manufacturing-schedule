@@ -25,11 +25,11 @@
  *                          L=Main  M–P=Substitutes P1–P4
  *                        Stage numbers are assigned by encounter order per API,
  *                        so names like "DT1", "DT2C", "AX7" work without regex.
- *   "Master Equipment" — Reactor registry (data from row 3, cols A–L)
+ *   "Master Equipment" — Reactor registry (data from row 3, cols A–M)
  *                        A=Sl.No  B=Unit  C=Block  D=Class (CL/INT)  E=Name
  *                        F=MOC  G=Agitator  H=Capacity (L)  I=PM First Date
  *                        J=PM Duration (days)  K=Building Maint. First Date
- *                        L=Display name
+ *                        L=Display name  M=Stage sequence ("API : Stage > …")
  *
  * ExcelJS is dynamically imported so it stays out of the main bundle.
  */
@@ -44,6 +44,7 @@ import { refreshPaletteColors } from "../data/seed";
 import { FY_END_MS, FY_START_MS } from "./dates";
 import { validateApiDag } from "./validation";
 import { API_COLS, API_COLS_LEGACY, isCurrentApiLayout } from "./excelLayout";
+import { parseStageSequence } from "./stageSequence";
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -218,6 +219,8 @@ export async function parseExcelFile(file: File): Promise<ImportResult> {
   );
   const reactors: Reactor[] = [];
   const reactorIds = new Set<string>();
+  // Col M "Stage sequence" — resolved to stage ids once the APIs are built.
+  const stageSequenceText = new Map<string, string>();
   equipSheet!.eachRow({ includeEmpty: false }, (row, rn) => {
     if (rn <= 2) return; // rows 1–2 are headers
     const equipId = normalizeReactorId(cellStr(row.getCell(5))); // col E: NAME
@@ -242,6 +245,8 @@ export async function parseExcelFile(file: File): Promise<ImportResult> {
       ? cellDate(row.getCell(11))
       : cellDate(row.getCell(13));
     const displayName = equipHasNewCols ? cellStr(row.getCell(12)) : null;
+    const seqText = equipHasNewCols ? cellStr(row.getCell(13)) : null;
+    if (seqText) stageSequenceText.set(equipId, seqText);
 
     const rawClassUp = (rawClass ?? "").toUpperCase();
     const reactorClass =
@@ -676,6 +681,18 @@ export async function parseExcelFile(file: File): Promise<ImportResult> {
   const apis = (refreshPaletteColors(rawApis) as API[]).map(
     cascadePlannedBatches
   );
+
+  // Per-reactor stage run order (col M), now that stage ids exist.
+  for (const r of reactors) {
+    const text = stageSequenceText.get(r.id);
+    if (!text) continue;
+    const { ids, unknown } = parseStageSequence(text, apis);
+    if (ids.length > 0) r.stageSequence = ids;
+    if (unknown.length > 0)
+      warnings.push(
+        `Equipment "${r.id}": stage sequence entries not found — ${unknown.join(", ")}. Use "API name : Stage name".`
+      );
+  }
 
   // Diagnostic: surface any API whose stages came back with empty reactor
   // pools — that's almost always a sign the Stages sheet wasn't parsed
