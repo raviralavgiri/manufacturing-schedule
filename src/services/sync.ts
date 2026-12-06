@@ -22,7 +22,7 @@ const TABLE = "projects";
 //
 // Each row in `public.projects` is exactly one project. Active-project
 // preference is per-browser and NOT stored here.
-interface ProjectRow {
+export interface ProjectRow {
   id: string;
   name: string;
   created_at?: number;
@@ -32,7 +32,7 @@ interface ProjectRow {
   updated_at?: string;
 }
 
-function rowToProject(row: ProjectRow): Project {
+export function rowToProject(row: ProjectRow): Project {
   // Defensive — strip the legacy `shared` flag and migrate class names if
   // they survived from the old workspace shape.
   const reactors = Array.isArray(row.reactors)
@@ -119,7 +119,7 @@ function rowToProject(row: ProjectRow): Project {
   };
 }
 
-function projectToRow(p: Project): ProjectRow {
+export function projectToRow(p: Project): ProjectRow {
   return {
     id: p.id,
     name: p.name,
@@ -272,6 +272,12 @@ async function flush() {
   } finally {
     inflight = false;
   }
+}
+
+/** Used by other storage backends (shared folder) to drive the same badge. */
+export function setSyncStatus(s: SyncStatus, syncedAt?: number): void {
+  if (syncedAt !== undefined) lastSyncedAt = syncedAt;
+  emit(s);
 }
 
 export function setLoadingStatus(): void {

@@ -34,6 +34,17 @@ import {
   setIdleStatus,
   setLoadingStatus,
 } from "./services/sync";
+import {
+  folderPermission,
+  getFolderName,
+  getSavedFolder,
+  loadAllProjectsFromFolder,
+  pickFolder,
+  queueFolderSave,
+  requestFolderPermission,
+  setFolderErrorHandler,
+  syncAllProjectsToFolder,
+} from "./services/sharedFolder";
 import { FY_END_MS, FY_START_MS } from "./utils/dates";
 
 /**
@@ -109,6 +120,11 @@ interface AppState {
    *  comparison + freshness info. Updated on boot, on pullFromCloud,
    *  and on explicit refreshCloudSnapshot calls. */
   lastCloudRead: CloudReadInfo | null;
+  /** Name of the chosen shared folder (shared mode), if any. */
+  folderName: string | null;
+  /** True when a folder is remembered but the browser needs a click to
+   *  grant access again (happens after every browser restart). */
+  folderNeedsAccess: boolean;
 
   // ─ Stage actions (operate on active project) ────────────────────
   updateStageField: (
@@ -245,6 +261,15 @@ interface AppState {
    *  Used to answer "is what I'm seeing actually what's in the cloud?". */
   refreshCloudSnapshot: () =>
     Promise<{ ok: true; info: CloudReadInfo } | { ok: false; error: string }>;
+  /** Switch to shared-folder storage. `chooseNew` opens the folder picker;
+   *  otherwise re-grants access to the remembered folder. Must be called
+   *  from a click handler. If the folder already holds data it is loaded;
+   *  if it is empty, the current projects are written into it. */
+  connectSharedFolder: (
+    chooseNew: boolean
+  ) => Promise<
+    { ok: true; loaded: number; seeded: boolean } | { ok: false; error: string }
+  >;
   /** Wipe localStorage workspace data (keeps the workspaceId + mode). */
   clearLocalCache: () => void;
 
@@ -324,9 +349,9 @@ function summarizeProjects(
 //               is used as an emergency fallback only if the cloud read
 //               fails. Writes always go to Supabase AND mirror to local
 //               (the local copy is purely for offline survival).
-const initialMode: DataSource = isSupabaseEnabled
-  ? getDataSourceMode()
-  : "local";
+const storedMode = getDataSourceMode();
+const initialMode: DataSource =
+  storedMode === "cloud" && !isSupabaseEnabled ? "local" : storedMode;
 
 function buildInitialFromPersisted() {
   const persisted = loadPersisted();
@@ -377,6 +402,8 @@ function persistAndSync(
   savePersisted(projects, activeProjectId);
   if (mode === "cloud" && isSupabaseEnabled) {
     queueCloudSave(projects);
+  } else if (mode === "shared") {
+    queueFolderSave(projects);
   }
 }
 
@@ -445,9 +472,12 @@ export const useStore = create<AppState>((set, get) => ({
 
   // ─ Data source defaults ─────────────────────────────────────────
   dataSource: initialMode,
-  isHydrating: initialMode === "cloud" && isSupabaseEnabled,
+  isHydrating:
+    (initialMode === "cloud" && isSupabaseEnabled) || initialMode === "shared",
   cloudError: null,
   lastCloudRead: null,
+  folderName: null,
+  folderNeedsAccess: false,
 
   // ─ Stage actions ────────────────────────────────────────────────
   updateStageField: (stageId, field, value) => {
@@ -1292,6 +1322,7 @@ export const useStore = create<AppState>((set, get) => ({
 
   // ─ Data source actions ──────────────────────────────────────────
   setDataSource: (mode) => {
+    // "shared" needs a folder + permission: go through connectSharedFolder.
     if (mode !== "cloud" && mode !== "local") return;
     if (mode === "cloud" && !isSupabaseEnabled) {
       set({ cloudError: "Supabase is not configured in this build." });
@@ -1442,6 +1473,48 @@ export const useStore = create<AppState>((set, get) => ({
     }
   },
 
+  connectSharedFolder: async (chooseNew) => {
+    try {
+      if (chooseNew || !(await getSavedFolder())) {
+        await pickFolder();
+      } else if (!(await requestFolderPermission())) {
+        return { ok: false, error: "Access to the shared folder was not granted." };
+      }
+      set({ isHydrating: true, cloudError: null });
+      const folderProjects = await loadAllProjectsFromFolder();
+      setDataSourceMode("shared");
+      if (folderProjects.length === 0) {
+        // Empty folder: this browser's projects become the shared data.
+        const state = get();
+        await syncAllProjectsToFolder(state.projects);
+        set({
+          dataSource: "shared",
+          isHydrating: false,
+          folderName: getFolderName(),
+          folderNeedsAccess: false,
+        });
+        setIdleStatus();
+        return { ok: true, loaded: 0, seeded: true };
+      }
+      applyLoadedProjects(folderProjects);
+      set({
+        dataSource: "shared",
+        folderName: getFolderName(),
+        folderNeedsAccess: false,
+      });
+      return { ok: true, loaded: folderProjects.length, seeded: false };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      set({ isHydrating: false });
+      // The user closing the folder picker is not an error worth showing.
+      if (e instanceof DOMException && e.name === "AbortError") {
+        return { ok: false, error: "No folder chosen." };
+      }
+      set({ cloudError: `Shared folder: ${msg}` });
+      return { ok: false, error: msg };
+    }
+  },
+
   clearLocalCache: () => {
     clearPersisted();
     set({ hasPersistedChanges: false });
@@ -1566,7 +1639,77 @@ if (initialMode === "cloud" && isSupabaseEnabled) {
       });
       setIdleStatus();
     });
+} else if (initialMode === "shared") {
+  // Shared-folder mode: load straight away if the browser still has access;
+  // otherwise keep the local cache on screen and ask for one click.
+  setLoadingStatus();
+  void (async () => {
+    try {
+      const perm = await folderPermission();
+      const folder = await getSavedFolder();
+      useStore.setState({ folderName: folder?.name ?? null });
+      if (perm !== "granted") {
+        useStore.setState({
+          isHydrating: false,
+          folderNeedsAccess: true,
+          cloudError:
+            perm === "none"
+              ? "No shared folder chosen yet. Click 'Shared folder' to pick one."
+              : "Click Reconnect to give the browser access to the shared folder again. Showing last local copy until then.",
+        });
+        setIdleStatus();
+        return;
+      }
+      const projects = await loadAllProjectsFromFolder();
+      if (projects.length === 0) {
+        queueFolderSave(useStore.getState().projects);
+        useStore.setState({ isHydrating: false });
+        setIdleStatus();
+        return;
+      }
+      applyLoadedProjects(projects);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error("[shared-folder] load failed:", e);
+      useStore.setState({
+        isHydrating: false,
+        cloudError: `Shared folder unavailable: ${msg}. Showing last local copy.`,
+      });
+      setIdleStatus();
+    }
+  })();
 } else {
   // local mode (or supabase disabled) → already seeded synchronously
   useStore.setState({ isHydrating: false });
+}
+
+setFolderErrorHandler((msg) =>
+  useStore.setState({ cloudError: msg ? `Shared folder: ${msg}` : null })
+);
+
+/** Replace in-memory projects with a freshly loaded set (shared folder). */
+function applyLoadedProjects(loaded: Project[]) {
+  const projects = loaded.map((p) => ({
+    ...p,
+    apis: refreshPaletteColors(p.apis).map(cascadePlannedBatches),
+  }));
+  const state = useStore.getState();
+  const activeId = projects.some((p) => p.id === state.activeProjectId)
+    ? state.activeProjectId
+    : projects[0].id;
+  const active = projects.find((p) => p.id === activeId)!;
+  useStore.setState({
+    projects,
+    activeProjectId: activeId,
+    apis: active.apis,
+    reactors: active.reactors,
+    window: active.window,
+    schedule: runScheduler(active.apis, active.reactors, active.window),
+    hasPersistedChanges: true,
+    isHydrating: false,
+    cloudError: null,
+  });
+  // Keep a local copy so the app still opens if the server is unreachable.
+  savePersisted(projects, activeId);
+  setIdleStatus();
 }

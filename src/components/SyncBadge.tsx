@@ -10,6 +10,8 @@ import {
   ChevronDown,
   HardDrive,
   ShieldAlert,
+  FolderOpen,
+  FolderSync,
 } from "lucide-react";
 import { clsx } from "clsx";
 import {
@@ -20,6 +22,7 @@ import {
 import { useStore } from "../store";
 import { isSupabaseEnabled } from "../services/supabase";
 import type { DataSource } from "../utils/storage";
+import { isSharedFolderSupported } from "../services/sharedFolder";
 
 const STATUS_META: Record<
   SyncStatus,
@@ -78,6 +81,10 @@ export default function SyncBadge() {
   const dataSource = useStore((s) => s.dataSource);
   const cloudError = useStore((s) => s.cloudError);
   const setDataSource = useStore((s) => s.setDataSource);
+  const connectSharedFolder = useStore((s) => s.connectSharedFolder);
+  const folderName = useStore((s) => s.folderName);
+  const folderNeedsAccess = useStore((s) => s.folderNeedsAccess);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     return subscribeSyncStatus((s) => setStatus(s));
@@ -100,7 +107,44 @@ export default function SyncBadge() {
     return () => window.clearTimeout(t);
   }, [opMessage]);
 
-  const meta = STATUS_META[status];
+  const baseMeta = STATUS_META[status];
+  // The status machine is shared by all backends; relabel per data source.
+  const meta =
+    dataSource === "local"
+      ? STATUS_META.disabled
+      : dataSource === "shared"
+      ? folderNeedsAccess
+        ? {
+            ...STATUS_META.error,
+            label: "Reconnect folder",
+            icon: <FolderSync size={11} />,
+          }
+        : status === "idle"
+        ? { ...baseMeta, label: "Folder ready", icon: <FolderOpen size={11} /> }
+        : status === "synced"
+        ? { ...baseMeta, label: "Saved to folder" }
+        : status === "error"
+        ? { ...baseMeta, label: "Save error" }
+        : status === "syncing"
+        ? { ...baseMeta, label: "Saving…" }
+        : baseMeta
+      : baseMeta;
+
+  const handleFolder = async (chooseNew: boolean) => {
+    setBusy(true);
+    const r = await connectSharedFolder(chooseNew);
+    setBusy(false);
+    if (r.ok) {
+      setOpMessage({
+        tone: "ok",
+        text: r.seeded
+          ? "Folder was empty: your current projects were saved into it."
+          : `Loaded ${r.loaded} project(s) from the shared folder.`,
+      });
+    } else if (r.error !== "No folder chosen.") {
+      setOpMessage({ tone: "err", text: r.error });
+    }
+  };
 
   const handleSwitch = (mode: DataSource) => {
     if (mode === dataSource) return;
@@ -110,7 +154,7 @@ export default function SyncBadge() {
       text:
         mode === "cloud"
           ? "Switched to Cloud. Future writes will sync to Supabase."
-          : "Switched to Local. Cloud writes are now disabled.",
+          : "Switched to Local. Data stays in this browser only.",
     });
   };
 
@@ -124,7 +168,7 @@ export default function SyncBadge() {
           meta.tone,
           open && "ring-1 ring-cyan-300/40"
         )}
-        title={`Cloud sync ${status} · click to change data source`}
+        title={`Storage: ${meta.label} · click to change data source`}
       >
         <span className={clsx("opacity-90", meta.spin && "animate-spin")}>
           {meta.icon}
@@ -140,8 +184,40 @@ export default function SyncBadge() {
       </button>
 
       {open && (
-        <div className="popover-surface absolute right-0 top-full z-50 mt-2 w-[160px] overflow-hidden rounded-xl shadow-2xl shadow-black/60 ring-1 ring-cyan-300/20">
+        <div className="popover-surface absolute right-0 top-full z-50 mt-2 w-[240px] overflow-hidden rounded-xl shadow-2xl shadow-black/60 ring-1 ring-cyan-300/20">
           <div className="space-y-1.5 p-2">
+            <ModeRow
+              active={dataSource === "shared"}
+              disabled={!isSharedFolderSupported || busy}
+              onSelect={() =>
+                handleFolder(dataSource !== "shared" ? !folderName : false)
+              }
+              title={folderName ? `Shared · ${folderName}` : "Shared folder"}
+              fullName="Shared network folder (e.g. Neuland common drive)"
+              icon={<FolderOpen size={14} />}
+            />
+            {isSharedFolderSupported && (dataSource === "shared" || folderName) && (
+              <div className="flex gap-1.5 px-0.5">
+                {folderNeedsAccess && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleFolder(false)}
+                    className="flex-1 rounded-md border border-amber-300/40 bg-amber-300/10 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-300/20"
+                  >
+                    Reconnect
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleFolder(true)}
+                  className="flex-1 rounded-md border border-white/10 bg-white/[0.03] px-2 py-1 text-[10px] font-semibold text-ink-200 hover:bg-white/[0.08]"
+                >
+                  Choose another folder…
+                </button>
+              </div>
+            )}
             <ModeRow
               active={dataSource === "cloud"}
               disabled={!isSupabaseEnabled}
@@ -161,6 +237,13 @@ export default function SyncBadge() {
 
           {/* Conditional warnings only — kept because they signal real
               problems (e.g., Supabase mis-configured). */}
+          {!isSharedFolderSupported && (
+            <div className="mx-2 mb-2 flex items-start gap-2 rounded-md border border-amber-300/30 bg-amber-300/5 p-2 text-[10px] text-amber-200">
+              <ShieldAlert size={12} className="mt-0.5 shrink-0" />
+              <div>Shared folder needs Microsoft Edge or Google Chrome.</div>
+            </div>
+          )}
+
           {!isSupabaseEnabled && (
             <div className="mx-2 mb-2 flex items-start gap-2 rounded-md border border-amber-300/30 bg-amber-300/5 p-2 text-[10px] text-amber-200">
               <ShieldAlert size={12} className="mt-0.5 shrink-0" />
@@ -241,11 +324,11 @@ function ModeRow({
       </span>
       <span
         className={clsx(
-          "flex-1 text-[12px] font-extrabold tracking-wider",
+          "min-w-0 flex-1 text-[12px] font-extrabold tracking-wider",
           active ? "text-white" : "text-ink-200"
         )}
       >
-        {title}
+        <span className="block truncate">{title}</span>
       </span>
       {active && (
         <span className="rounded-md border border-cyan-300/40 bg-cyan-300/15 px-1.5 py-0 text-[8px] font-bold uppercase tracking-wider text-cyan-200">

@@ -25,7 +25,7 @@ const LEGACY_KEY = "pharma:apis:v1";
 
 const DATA_SOURCE_KEY = "pharma:dataSource:v1";
 
-export type DataSource = "cloud" | "local";
+export type DataSource = "cloud" | "local" | "shared";
 
 interface PersistedV1 {
   v: 1;
@@ -382,13 +382,15 @@ export function markGuideSeen(): void {
 // ─── Mode preference ───────────────────────────────────────────────────────
 
 export function getDataSourceMode(): DataSource {
-  if (typeof window === "undefined") return "cloud";
+  // Default is "local": the old Supabase project no longer exists, so a
+  // fresh browser should not start by trying to reach it.
+  if (typeof window === "undefined") return "local";
   try {
     const v = window.localStorage.getItem(DATA_SOURCE_KEY);
-    if (v === "local") return "local";
-    return "cloud";
+    if (v === "cloud" || v === "shared") return v;
+    return "local";
   } catch {
-    return "cloud";
+    return "local";
   }
 }
 

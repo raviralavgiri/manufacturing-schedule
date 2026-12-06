@@ -251,7 +251,17 @@ Sl.No · Unit · Block · Class (CL/INT) · Name (ID) · MOC · Agitator · Capa
 
 - **Automatic saving:** your work is saved in this browser automatically.
 - **Projects:** use the switcher in the header to keep several independent plans (create, rename, duplicate, delete).
+- **Shared folder (recommended for teams):** saves every project as a file in a folder on a network share, for example the company common drive, so everyone who points the app at that folder works on the same data. Use Microsoft Edge or Google Chrome.
 - **Cloud sync (optional):** uses Supabase, which lets the same plan open on several devices. The sync badge (top-right) shows its status.
+
+**Setting up the shared folder:**
+
+1. Create a folder on the common drive, for example `\\server\common\Production Scheduler`. Everyone who plans needs read and write access to it.
+2. In the app, click the storage badge (top-right) and choose **Shared folder**. Pick the folder and allow access when the browser asks.
+3. If the folder is empty, your current projects are copied into it. If it already holds data, that data is loaded.
+4. After a browser restart the badge shows **Reconnect folder**. Click it and allow access again; the browser remembers the folder.
+
+Each project is a file in `scheduler-data\` inside the chosen folder. Two people can edit different projects at the same time. If someone else saves the project you are editing, your next save is stopped with a message asking you to reload, so nobody's work is silently overwritten. A copy is also kept in the browser, so the app still opens if the server is unreachable.
 
 **Using the same workspace on another device:**
 
@@ -301,7 +311,8 @@ The credentials are obfuscated, not encrypted. The real protection is the row-le
 
 - **Browser storage:** localStorage keys `pharma:projects:v3` (all projects) and `pharma:activeProjectId:v3`.
 - **Cloud:** the Supabase `workspaces` table, saved about 0.8 s after edits.
-- **Startup order:** cloud (if configured) → browser storage → built-in sample data.
+- **Shared folder:** one JSON file per project in `<chosen folder>/scheduler-data/`, written via the browser's File System Access API (`src/services/sharedFolder.ts`). The folder handle is kept in IndexedDB.
+- **Startup order:** the chosen source (shared folder or cloud) → browser storage → built-in sample data. A browser that has never chosen a source starts in local mode.
 
 ### Tech stack
 
