@@ -222,6 +222,8 @@ interface AppState {
   setReactorPmFirstDate: (reactorId: string, ms: number | undefined) => void;
   setReactorPmDuration: (reactorId: string, days: number) => void;
   setReactorBuildingMaintenanceFirstDate: (reactorId: string, ms: number | undefined) => void;
+  /** Set (or clear, with an empty list) the strict stage run order on a reactor. */
+  setReactorStageSequence: (reactorId: string, stageIds: string[]) => void;
   addReactor: (input: {
     id: string;
     name?: string;
@@ -1152,6 +1154,19 @@ export const useStore = create<AppState>((set, get) => ({
       reactors: p.reactors.map((r) =>
         r.id === reactorId ? { ...r, buildingMaintenanceFirstDateMs: ms } : r
       ),
+    }));
+    scheduleRecompute(set, get);
+  },
+
+  setReactorStageSequence: (reactorId, stageIds) => {
+    mutateActive(set, get, (p) => ({
+      ...p,
+      reactors: p.reactors.map((r) => {
+        if (r.id !== reactorId) return r;
+        const { stageSequence: _old, ...rest } = r;
+        void _old;
+        return stageIds.length > 0 ? { ...rest, stageSequence: [...stageIds] } : rest;
+      }),
     }));
     scheduleRecompute(set, get);
   },

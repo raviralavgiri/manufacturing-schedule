@@ -202,6 +202,7 @@ Leave **Camp/yr** blank to keep the default ASAP scheduling.
 - **Load strip:** under the dates, shows how busy the whole plant is each week. Hover a week for the %.
 - **Today:** a red line marks today.
 - **Filters:** narrow the chart by API, stage, reactor, block or type. Group headers collapse to a one-line overview.
+- **Run order on shared reactors:** in the **By Reactor** and **By Block** views, a reactor used by two or more stages has a dotted-underlined name. Click it to set the order its stages run in (move up/down, add, remove), then **Save order**. The order is strict: a stage starts on that reactor only after every stage above it has finished all its batches there. If a stage is placed before a stage that feeds it, the pop-up warns you and the scheduler ignores that pair. Stages left out are scheduled automatically; **Clear saved order** goes back to fully automatic. The name turns cyan when an order is saved.
 
 ---
 
@@ -220,7 +221,7 @@ Leave **Camp/yr** blank to keep the default ASAP scheduling.
 
 ## 10. Excel import and export
 
-**Export** (header button) creates a workbook with the input sheets (re-importable) plus the Schedule, No. of Batches and Gantt sheets. **Import** reads the three input sheets back.
+**Export** (header button) creates a workbook with the input sheets (re-importable) plus the Schedule, Dynamic Gantt and No. of Batches sheets. **Import** reads the three input sheets back.
 
 **Dynamic Gantt sheet:** an interactive Gantt chart that Excel draws itself (no macros):
 
@@ -248,7 +249,9 @@ R105/R203/R118,R114,R119
 ```
 
 **Master Equipment sheet** (data from row 3):
-Sl.No · Unit · Block · Class (CL/INT) · Name (ID) · MOC · Agitator · Capacity (L) · PM first date · PM duration (days) · Building maintenance first date · Display name
+Sl.No · Unit · Block · Class (CL/INT) · Name (ID) · MOC · Agitator · Capacity (L) · PM first date · PM duration (days) · Building maintenance first date · Display name · **Stage sequence**
+
+**Stage sequence** (optional) is the reactor's run order from the Gantt pop-up, written as `API : Stage > API : Stage > …` (for example `Schoia PJ : PJ8 > Schoia PJ : PJ9 > SD809 : DT4`). Leave it blank for automatic order.
 
 **Older files:** files from earlier versions (one row per reactor, or Target kg in column F) still import.
 

@@ -14,6 +14,7 @@ import {
   Factory,
   ChevronsDownUp,
   ChevronsUpDown,
+  ListOrdered,
 } from "lucide-react";
 import { clsx } from "clsx";
 import { useStore } from "../store";
@@ -28,6 +29,8 @@ import {
   makeApiBlockComparator,
 } from "../utils/apiOrder";
 import { computeWeeks, fmtDateTime } from "../utils/dates";
+import ReactorSequenceModal from "../components/ReactorSequenceModal";
+import { stagesUsingReactor } from "../utils/stageSequence";
 import type { BatchScheduleEntry, Reactor } from "../types";
 
 type Mode = "by-api" | "by-stage" | "by-reactor" | "by-block" | "by-cleanroom";
@@ -60,6 +63,8 @@ type GanttLine =
       sub?: string;
       color?: string;
       batches: BatchScheduleEntry[];
+      /** Set on reactor rows (By block) — opens the run-order pop-up. */
+      reactorId?: string;
     };
 
 const natural = (a: string, b: string) =>
@@ -101,6 +106,37 @@ export default function GanttTab() {
   const apisRaw = useStore((s) => s.apis);
   const reactors = useStore((s) => s.reactors);
   const schedule = useStore((s) => s.schedule);
+  // Shared reactors (used by 2+ product stages) get a run-order pop-up.
+  const [seqReactorId, setSeqReactorId] = useState<string | null>(null);
+  const sharedReactorIds = useMemo(() => {
+    const out = new Set<string>();
+    reactors.forEach((r) => {
+      if (stagesUsingReactor(r.id, apisRaw).length >= 2) out.add(r.id);
+    });
+    return out;
+  }, [reactors, apisRaw]);
+  const seqReactor = seqReactorId ? reactors.find((r) => r.id === seqReactorId) : undefined;
+  /** Reactor name; for a shared reactor, a button that opens the run-order pop-up. */
+  const reactorLabel = (r: { id: string; name: string; stageSequence?: string[] }, className: string) =>
+    sharedReactorIds.has(r.id) ? (
+      <button
+        type="button"
+        onClick={() => setSeqReactorId(r.id)}
+        className={clsx(
+          className,
+          "inline-flex min-w-0 items-center gap-1 rounded px-0.5 text-left underline decoration-dotted decoration-white/30 underline-offset-2 hover:bg-white/10 hover:decoration-cyan-300"
+        )}
+        title={`${r.name} is shared — click to set the run order of its product stages`}
+      >
+        <span className="truncate">{r.name}</span>
+        <ListOrdered
+          size={11}
+          className={clsx("shrink-0", r.stageSequence?.length ? "text-cyan-300" : "text-ink-400")}
+        />
+      </button>
+    ) : (
+      <span className={clsx(className, "truncate")}>{r.name}</span>
+    );
 
   // DAG row ordering: group by production block (A→Z, natural sort), then A→Z
   // by API name. Block comes from api.block, falling back to the production
@@ -566,6 +602,7 @@ export default function GanttTab() {
             kind: "row",
             key: `${gKey}:${r.id}`,
             depth: 1,
+            reactorId: r.id,
             label: r.name,
             sub: `${r.reactorClass ?? ""} ${r.moc}`.trim(),
             color: classColor(r.moc),
@@ -1341,7 +1378,14 @@ export default function GanttTab() {
                         style={{ background: line.color, boxShadow: `0 0 6px ${line.color}80` }}
                       />
                     )}
-                    <span className="truncate font-semibold text-white">{line.label}</span>
+                    {line.reactorId ? (
+                      reactorLabel(
+                        reactors.find((x) => x.id === line.reactorId) ?? { id: line.reactorId, name: line.label },
+                        "font-semibold text-white"
+                      )
+                    ) : (
+                      <span className="truncate font-semibold text-white">{line.label}</span>
+                    )}
                     {line.sub && (
                       <span className="ml-auto shrink-0 truncate pl-1 text-[9px] uppercase text-ink-400">
                         {line.sub}
@@ -1460,7 +1504,7 @@ export default function GanttTab() {
                         boxShadow: `0 0 6px ${cls}80`,
                       }}
                     />
-                    <span className="truncate">{r.name}</span>
+                    {reactorLabel(r, "")}
                     <span
                       className="shrink-0 text-[9px] uppercase text-ink-400"
                       title={r.moc}
@@ -1824,12 +1868,26 @@ export default function GanttTab() {
               over-allocation at a glance
             </span>
           )}
+          {(mode === "by-reactor" || mode === "by-block") && sharedReactorIds.size > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-cyan-300/30 bg-cyan-300/8 px-2 py-1 font-semibold text-cyan-200">
+              <ListOrdered size={11} /> Click a shared reactor's name to set the run
+              order of its product stages
+            </span>
+          )}
           <span className="ml-auto text-ink-400">
             {schedule.totalBatches.toLocaleString()} bars rendered ·{" "}
             {schedule.fyBatches.toLocaleString()} in FY
           </span>
         </div>
       </Card>
+      {seqReactor && (
+        <ReactorSequenceModal
+          reactor={seqReactor}
+          apis={apisRaw}
+          schedule={schedule}
+          onClose={() => setSeqReactorId(null)}
+        />
+      )}
     </div>
   );
 }
