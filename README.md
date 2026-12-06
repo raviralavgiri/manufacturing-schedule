@@ -220,7 +220,7 @@ Leave **Camp/yr** blank to keep the default ASAP scheduling.
 
 ## 10. Excel import and export
 
-**Export** (header button) creates a workbook with the input sheets (re-importable) plus the Schedule, No. of Batches and Gantt sheets. **Import** reads the three input sheets back.
+**Export** (header button) creates a workbook with the input sheets (re-importable) plus the Schedule, Dynamic Gantt and No. of Batches sheets. **Import** reads the three input sheets back.
 
 **Dynamic Gantt sheet:** an interactive Gantt chart that Excel draws itself (no macros):
 
