@@ -27,7 +27,8 @@ interface Item {
 
 /**
  * Pop-up to set the strict run order of the product stages that share one
- * reactor. Opened from the reactor rows of the Gantt chart.
+ * reactor. Opened from the reactor rows of the Gantt chart and from the
+ * Dashboard's multi-stage equipment panel. Saving recomputes the schedule.
  *
  *   • "Run order" — numbered; a stage uses this reactor only after every
  *     stage above it has finished all its batches here.
@@ -269,7 +270,7 @@ export default function ReactorSequenceModal({
             onClick={save}
             className="rounded-lg border border-cyan-300/50 bg-cyan-300/15 px-3 py-1.5 text-[11px] font-bold text-cyan-200 hover:bg-cyan-300/25"
           >
-            Save order
+            Save &amp; recompute
           </button>
         </div>
       </div>

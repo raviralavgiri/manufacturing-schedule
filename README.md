@@ -51,12 +51,10 @@ Yellow cells are inputs: edit any of them and the whole schedule recalculates wi
 | --- | --- |
 | **APIs** | One row per product: name, sequence (**Seq**), cleanroom/**Block**, campaigns per year (**Camp/yr**), **Q split**, plan window, number of stages, target output (kg) and **Stage Flow**. Opening a row's Stage Flow panel shows a diagram of the flow. |
 | **Stages** | Every stage of every API: batch sizes, BCF, BCT, process, analysis and PCO hours, reactor pool and optional substitute reactors, and which stages feed it. |
-| **Equipment** (master) | The reactor list: ID, block, class (CL cleanroom / INT intermediate), material, agitator, capacity, and preventive and building maintenance dates. |
+| **Equipment** | The reactor list: ID, block, class (CL cleanroom / INT intermediate), material, agitator, capacity, and preventive and building maintenance dates. |
 | **No. of Batches** | How many batches each stage needs to reach the API target (the material balance). |
 | **Schedule** | Every scheduled batch: reactors used, cleanroom, campaign, quarter, start / end / analysis-end dates and clash flag. |
 | **Gantt Chart** | Interactive timeline. View by stage, API, reactor, production block, or cleanroom → product. |
-| **Equipment** (occupancy) | Reactor-by-week occupancy heatmap and utilisation. |
-| **Clash Report** | Proof that no reactor is double-booked. |
 | **Dashboard** | KPIs, block occupancy (cleanroom vs intermediate), campaign plan, per-API target vs achieved, and the quarterly pivot. |
 | **Q-Plan** | Quarterly view: batches per quarter, reactor load, suggestions, and the **campaign sequence** per cleanroom and quarter. |
 
@@ -91,7 +89,7 @@ Yellow cells are inputs: edit any of them and the whole schedule recalculates wi
 2. **APIs:** add each product with its target kg and plan window. Choose a **Stage Flow** (Linear, Parallel, Side chains or Fork); the panel draws the flow, so you can check it before clicking **Apply**.
 3. **Stages:** fill in batch sizes and BCF / BCT / process / analysis / PCO hours. Pick each stage's reactor pool and any substitute reactors.
 4. *(Optional)* **Campaigns:** set **Camp/yr** on the APIs tab to plan the year in campaigns, then set the run order per cleanroom and quarter on **Q-Plan**.
-5. **Check the result:** use **No. of Batches**, **Schedule**, the **Gantt Chart**, **Dashboard** and **Clash Report**.
+5. **Check the result:** use **No. of Batches**, **Schedule**, the **Gantt Chart** and **Dashboard**.
 6. **Export** to Excel to share the plan, or edit the Excel file and import it back.
 
 ---
@@ -127,7 +125,7 @@ The app recalculates everything whenever an input changes.
 - **API stage: one campaign in one shot.** The final (API) stage runs each campaign back-to-back at BCF cadence with no gaps. It starts as late as needed so that the **last** API batch starts right after the **last** intermediate batch it needs is QC-released. That is the earliest finish that keeps the run continuous. The cleanroom reactors must be free for the whole run, so on a shared cleanroom one API's campaign follows another's. Only the mandatory 34-day campaign cleaning and maintenance can break a run. Without **Camp/yr**, all of an API's final batches form one campaign.
 - **Campaign mode:** an API with **Camp/yr** set is planned by quarter instead (see [section 7](#7-campaign-planning-by-quarter)).
 
-The result is clash-free by design; the **Clash Report** confirms it.
+The result is clash-free by design; the **Clashes** counter in the top bar confirms it.
 
 ---
 
@@ -202,7 +200,7 @@ Leave **Camp/yr** blank to keep the default ASAP scheduling.
 - **Load strip:** under the dates, shows how busy the whole plant is each week. Hover a week for the %.
 - **Today:** a red line marks today.
 - **Filters:** narrow the chart by API, stage, reactor, block or type. Group headers collapse to a one-line overview.
-- **Run order on shared reactors:** in the **By Reactor** and **By Block** views, a reactor used by two or more stages has a dotted-underlined name. Click it to set the order its stages run in (move up/down, add, remove), then **Save order**. The order is strict: a stage starts on that reactor only after every stage above it has finished all its batches there. If a stage is placed before a stage that feeds it, the pop-up warns you and the scheduler ignores that pair. Stages left out are scheduled automatically; **Clear saved order** goes back to fully automatic. The name turns cyan when an order is saved.
+- **Run order on shared reactors:** in the **By Reactor** and **By Block** views, a reactor used by two or more stages has a dotted-underlined name. Click it to set the order its stages run in (move up/down, add, remove), then **Save & recompute** (the schedule is recalculated at once). The order is strict: a stage starts on that reactor only after every stage above it has finished all its batches there. If a stage is placed before a stage that feeds it, the pop-up warns you and the scheduler ignores that pair. Stages left out are scheduled automatically; **Clear saved order** goes back to fully automatic. The name turns cyan when an order is saved. The same pop-up opens from the **Priority** column of the Dashboard's **Top 50 multi-stage equipment** panel, where saved positions show as P1, P2, … on each stage, and a **Recompute schedule** button reruns the scheduler on demand. Keep each stage below the stages of the same product that feed it, directly or through other stages; otherwise the stages wait on each other and the order cannot be followed.
 
 ---
 
@@ -225,7 +223,7 @@ Leave **Camp/yr** blank to keep the default ASAP scheduling.
 
 **Dynamic Gantt sheet:** an interactive Gantt chart that Excel draws itself (no macros):
 
-- **Filters** (yellow cells): Block, API, Stage and Reactor. The chart lists only the matching batches; set a filter back to `All` to clear it.
+- **Filters** (yellow cells): Block, API Name, Stage and Reactor. The API Name list shows product names (e.g. SD809), not the API IDs. The chart lists only the matching batches; set a filter back to `All` to clear it.
 - **Timeline start** scrolls the chart; **Days / column** zooms it (1 = daily, 7 = weekly, 30 = monthly).
 - Bars are coloured by API, and today's column is shaded.
 - Change a Start or End date on the **Gantt Data** sheet and the bar moves.

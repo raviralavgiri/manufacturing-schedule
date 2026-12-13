@@ -34,7 +34,6 @@ export interface DagIssue {
  *
  * Used by:
  *   - cascade.ts (logged as console.warn, never thrown)
- *   - ClashTab.tsx (rendered as a "DAG issues" panel)
  *   - AddStageForm.tsx (submit-time validation)
  */
 export function validateApiDag(api: API): DagIssue[] {
