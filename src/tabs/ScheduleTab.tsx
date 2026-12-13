@@ -18,7 +18,7 @@ import MultiSelectPopover, {
   type Option as MsOption,
 } from "../components/MultiSelectPopover";
 import { buildStageKindMap } from "../utils/stageKind";
-import { fmtDate, fmtDateTime } from "../utils/dates";
+import { fiscalYearLabel, fmtDate, fmtDateTime } from "../utils/dates";
 import { sinkStageIds } from "../scheduler/campaigns";
 
 const ROW_H = 40;
@@ -520,10 +520,20 @@ export default function ScheduleTab() {
                   {(() => {
                     const q = b.quarter;
                     const label = q == null ? "—" : q < 0 ? "Ovr" : `Q${q + 1}`;
+                    // Off target = starts outside its campaign's quarter of
+                    // its own fiscal year (Camp/yr repeats every year).
                     const off =
                       b.targetQuarter != null &&
                       finalStageIds.has(b.stageId) &&
-                      q !== b.targetQuarter;
+                      (b.targetStartMs != null && b.targetEndMs != null
+                        ? b.startMs < b.targetStartMs || b.startMs >= b.targetEndMs
+                        : q !== b.targetQuarter);
+                    const target =
+                      b.targetQuarter != null
+                        ? `Q${b.targetQuarter + 1}${
+                            b.targetStartMs != null ? ` ${fiscalYearLabel(b.targetStartMs)}` : ""
+                          }`
+                        : "";
                     return (
                       <span
                         className={clsx(
@@ -532,7 +542,7 @@ export default function ScheduleTab() {
                         )}
                         title={
                           b.targetQuarter != null
-                            ? `Starts in ${label} · campaign target Q${b.targetQuarter + 1}`
+                            ? `Starts in ${label} ${fiscalYearLabel(b.startMs)} · campaign target ${target}`
                             : `Starts in ${label}`
                         }
                       >
@@ -540,7 +550,7 @@ export default function ScheduleTab() {
                         {off && (
                           <span className="text-[9px] text-amber-300/80">
                             {" "}
-                            →Q{b.targetQuarter! + 1}
+                            →{target}
                           </span>
                         )}
                       </span>

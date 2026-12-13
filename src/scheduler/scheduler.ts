@@ -15,14 +15,12 @@ import {
 } from "../utils/dates";
 import { topologicalStageOrder } from "../utils/validation";
 import {
-  campaignCountOf,
   campaignIndexOfBatch,
-  campaignQuarterTargets,
   campaignSizes,
+  campaignSlots,
   isCampaignMode,
   quarterIndexIn,
   quarterRankOf,
-  quarterStartOf,
   sinkStageIds,
 } from "./campaigns";
 import { buildReactorBlockMap, resolveApiBlock } from "../utils/apiOrder";
@@ -705,6 +703,11 @@ function runSchedulerPass(
     campaignSizes: number[];
     /** Campaign mode: target quarter (0..3) per campaign. */
     campaignTargets: number[];
+    /** Campaign mode: start of each campaign's target quarter (unclamped) —
+     *  the same value for the same quarter of the same year across APIs. */
+    campaignKeys: number[];
+    /** Campaign mode: each campaign's target quarter, clamped to the window. */
+    campaignWindows: { startMs: number; endMs: number }[];
     /** Cleanroom / production block of the API (for the quarter sequence). */
     block: string;
     /** Campaign mode: start of the LAST booked batch of each campaign. */
@@ -718,9 +721,14 @@ function runSchedulerPass(
     const apiStart = apiStartMs(api);
     const apiEnd = apiEndMs(api);
     const campaignMode = isCampaignMode(api);
-    const nCampaigns = campaignCountOf(api);
+    // Camp/yr is per fiscal year: the campaigns repeat in every year of the
+    // API window (4/yr over 3 years = 12 campaigns).
+    const slots = campaignMode ? campaignSlots(api, apiStart, apiEnd).slots : [];
+    const nCampaigns = slots.length;
     const sinks = sinkStageIds(api);
-    const campaignTargets = campaignMode ? campaignQuarterTargets(api).targets : [];
+    const campaignTargets = slots.map((s) => s.quarter);
+    const campaignKeys = slots.map((s) => s.key);
+    const campaignWindows = slots.map((s) => ({ startMs: s.startMs, endMs: s.endMs }));
     const apiBlock = resolveApiBlock(api, reactorBlockMap);
     const stagesInOrder = apiTopoStages.get(api.id) ?? api.stages;
     stagesInOrder.forEach((stage, topoIndex) => {
@@ -780,6 +788,8 @@ function runSchedulerPass(
         isSink: sinks.has(stage.id),
         campaignSizes: campaignMode ? campaignSizes(planned, nCampaigns) : [],
         campaignTargets,
+        campaignKeys,
+        campaignWindows,
         block: apiBlock,
         campaignLastStart: campaignMode ? new Array(nCampaigns).fill(-Infinity) : [],
       });
@@ -860,23 +870,32 @@ function runSchedulerPass(
     rt: StageRT,
     k: number,
     startMs: number
-  ): Pick<BatchScheduleEntry, "campaignNo" | "targetQuarter" | "quarter"> => {
+  ): Pick<
+    BatchScheduleEntry,
+    "campaignNo" | "targetQuarter" | "targetStartMs" | "targetEndMs" | "quarter"
+  > => {
     const quarter = quarterIndexIn(startMs, rt.apiStart, rt.apiEnd);
-    if (!rt.campaignMode) return { quarter };
+    if (!rt.campaignMode || rt.campaignSizes.length === 0) return { quarter };
     const c = campaignOf(rt, k);
-    return { campaignNo: c + 1, targetQuarter: rt.campaignTargets[c] ?? 0, quarter };
+    return {
+      campaignNo: c + 1,
+      targetQuarter: rt.campaignTargets[c] ?? 0,
+      targetStartMs: rt.campaignWindows[c]?.startMs,
+      targetEndMs: rt.campaignWindows[c]?.endMs,
+      quarter,
+    };
   };
 
   /**
    * Campaign floor: a FINAL-stage batch may not start before the start of its
-   * campaign's target quarter, which is what distributes the campaigns over
-   * Q1..Q4. Intermediate stages have no floor — they run as early as material
+   * campaign's target quarter (in that campaign's fiscal year), which is what
+   * spreads the campaigns over the quarters of every year in the window. Intermediate stages have no floor — they run as early as material
    * and equipment allow (earliest intermediate completion).
    */
   const campaignFloorOf = (rt: StageRT): number => {
-    if (!rt.campaignMode || !rt.isSink) return -Infinity;
+    if (!rt.campaignMode || !rt.isSink || rt.campaignSizes.length === 0) return -Infinity;
     const c = campaignOf(rt, rt.booked);
-    return quarterStartFor(rt, rt.campaignTargets[c] ?? 0);
+    return rt.campaignWindows[c]?.startMs ?? -Infinity;
   };
 
   /**
@@ -889,8 +908,11 @@ function runSchedulerPass(
    */
   const sinkRTsByBlock = new Map<string, StageRT[]>();
   const sequenceGateOf = (rt: StageRT): number | null => {
-    if (!rt.campaignMode || !rt.isSink || rt.booked >= rt.planned) return -Infinity;
-    const q = rt.campaignTargets[campaignOf(rt, rt.booked)] ?? 0;
+    if (!rt.campaignMode || !rt.isSink || rt.booked >= rt.planned || rt.campaignSizes.length === 0)
+      return -Infinity;
+    const c0 = campaignOf(rt, rt.booked);
+    const q = rt.campaignTargets[c0] ?? 0;
+    const key = rt.campaignKeys[c0];
     const rank = quarterRankOf(rt.api, q);
     if (rank === null) return -Infinity;
     let floor = -Infinity;
@@ -901,7 +923,8 @@ function runSchedulerPass(
       let cum = 0;
       for (let c = 0; c < o.campaignSizes.length; c++) {
         cum += o.campaignSizes[c];
-        if (o.campaignTargets[c] !== q || o.campaignSizes[c] === 0) continue;
+        // Same quarter of the same fiscal year only.
+        if (o.campaignKeys[c] !== key || o.campaignSizes[c] === 0) continue;
         if (o.booked < cum) return null; // earlier-sequenced campaign not booked yet
         floor = Math.max(floor, o.campaignLastStart[c]);
       }
@@ -1037,10 +1060,6 @@ function runSchedulerPass(
   // delay finished API (and revenue) while intermediate and equipment are
   // already available. Campaign mode places final-stage campaigns by their
   // target fiscal quarter instead (campaignFloorOf).
-
-  /** Start (ms) of fiscal quarter q (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) in rt's API window. */
-  const quarterStartFor = (rt: StageRT, q: number): number =>
-    quarterStartOf(q, rt.apiStart, rt.apiEnd);
 
   type Cand = { startMs: number; reactors: string[]; cleaningKind: CleanKind } | null;
 
@@ -1251,8 +1270,8 @@ function runSchedulerPass(
           // (earliest intermediate completion). Final stage: it still owes
           // work while its next campaign's target quarter has already begun.
           if (!srt.isSink) return true;
-          const nextQ = srt.campaignTargets[campaignOf(srt, srt.booked)] ?? 0;
-          return quarterStartFor(srt, nextQ) <= c.startMs;
+          const next = srt.campaignWindows[campaignOf(srt, srt.booked)];
+          return (next?.startMs ?? -Infinity) <= c.startMs;
         }
         // Non-campaign API: the active stage still owes batches → keep it
         // consolidated on this reactor (penalise the switch).

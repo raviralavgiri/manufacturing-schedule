@@ -47,7 +47,7 @@ export const API_PALETTE: string[] = (() => {
 /**
  * Refresh `api.color` for every API based on its position in the array,
  * using the current palette. Used both when loading from localStorage and
- * when hydrating from the cloud, so every load picks up the latest palette
+ * when loading the shared folder, so every load picks up the latest palette
  * regardless of what was previously saved.
  */
 export function refreshPaletteColors<T extends { color?: string }>(

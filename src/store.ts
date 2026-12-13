@@ -26,11 +26,7 @@ import {
   applyTopologyPresetToApi,
   type TopologyPresetSpec,
 } from "./utils/topologyPresets";
-import { isSupabaseEnabled } from "./services/supabase";
 import {
-  loadAllProjectsFromCloud,
-  queueCloudSave,
-  syncAllProjectsToCloud,
   setIdleStatus,
   setLoadingStatus,
 } from "./services/sync";
@@ -46,30 +42,6 @@ import {
   syncAllProjectsToFolder,
 } from "./services/sharedFolder";
 import { FY_END_MS, FY_START_MS } from "./utils/dates";
-
-/**
- * Snapshot of what the most-recent cloud read returned. Lightweight by design
- * (no full project payloads) — just enough for the Admin tab to render a
- * comparison against the local cache and show freshness.
- */
-export interface CloudReadInfo {
-  /** Timestamp when the read completed. */
-  at: number;
-  /** Reason if the read failed; null on success. */
-  error: string | null;
-  /** True if the row was missing OR present-but-empty (no projects). */
-  isEmpty: boolean;
-  /** Active project id from cloud, or null if the row didn't have one. */
-  activeProjectId: string | null;
-  /** Per-project summary, mirroring what the Admin tab compares against
-   *  the local store. Empty array when isEmpty is true. */
-  projects: Array<{
-    id: string;
-    name: string;
-    apiCount: number;
-    reactorCount: number;
-  }>;
-}
 
 export interface NewStageInput {
   apiId: string;
@@ -106,20 +78,15 @@ interface AppState {
   lastRecomputeMs: number;
   recentlyAddedStageId: string | null;
   hasPersistedChanges: boolean;
-  cloudEnabled: boolean;
 
   // ─ Data source mode ─────────────────────────────────────────────
-  /** Where to read on boot: "cloud" (Supabase) or "local" (browser). Writes
-   *  always go to the active source; cloud writes also mirror to local. */
+  /** Where the projects live: "shared" (a common folder) or "local"
+   *  (this browser). Shared-folder writes are mirrored to local as a backup. */
   dataSource: DataSource;
-  /** True while the initial cloud fetch is in flight (cloud mode boot). */
+  /** True while the shared folder is being read on startup. */
   isHydrating: boolean;
-  /** Last cloud read/write error message, if any. */
-  cloudError: string | null;
-  /** Most-recent cloud read result. Used by the Admin tab to render
-   *  comparison + freshness info. Updated on boot, on pullFromCloud,
-   *  and on explicit refreshCloudSnapshot calls. */
-  lastCloudRead: CloudReadInfo | null;
+  /** Last shared-folder read/write problem, if any. */
+  storageError: string | null;
   /** Name of the chosen shared folder (shared mode), if any. */
   folderName: string | null;
   /** True when a folder is remembered but the browser needs a click to
@@ -247,22 +214,9 @@ interface AppState {
   deleteProject: (id: string) => void;
 
   // ─ Data source actions ──────────────────────────────────────────
-  /** Switch the data source. For local→cloud, prefer pushToCloud /
-   *  pullFromCloud first; this method only flips the flag and starts /
-   *  stops the cloud write queue. */
+  /** Switch to local (browser-only) storage. Use connectSharedFolder to
+   *  switch to the shared folder. */
   setDataSource: (mode: DataSource) => void;
-  /** Push the current in-memory state to Supabase, overwriting whatever's
-   *  there. Useful before switching from local→cloud to preserve local
-   *  edits. */
-  pushToCloud: () => Promise<{ ok: true } | { ok: false; error: string }>;
-  /** Replace in-memory state with whatever's in Supabase. Useful when
-   *  switching from local→cloud and you want to discard local edits. */
-  pullFromCloud: () => Promise<{ ok: true } | { ok: false; error: string }>;
-  /** Re-read the cloud row WITHOUT touching in-memory state. Updates
-   *  `lastCloudRead` so the Admin tab can show freshness + comparison.
-   *  Used to answer "is what I'm seeing actually what's in the cloud?". */
-  refreshCloudSnapshot: () =>
-    Promise<{ ok: true; info: CloudReadInfo } | { ok: false; error: string }>;
   /** Switch to shared-folder storage. `chooseNew` opens the folder picker;
    *  otherwise re-grants access to the remembered folder. Must be called
    *  from a click handler. If the folder already holds data it is loaded;
@@ -320,40 +274,14 @@ function getActive(state: { projects: Project[]; activeProjectId: string }): Pro
   );
 }
 
-/** Compress a list of projects into the lightweight CloudReadInfo summary. */
-function summarizeProjects(
-  projects: Project[],
-  activeProjectId: string | null
-): CloudReadInfo {
-  return {
-    at: Date.now(),
-    error: null,
-    isEmpty: projects.length === 0,
-    activeProjectId,
-    projects: projects.map((p) => ({
-      id: p.id,
-      name: p.name,
-      apiCount: p.apis.length,
-      reactorCount: p.reactors.length,
-    })),
-  };
-}
-
 // ─── Initial hydration ─────────────────────────────────────────────────────────
 //
 // Boot path branches on the user-selected dataSource mode:
 //
-//   • "local" — read localStorage synchronously (same as legacy behaviour).
-//               No cloud calls happen on boot or on subsequent writes.
-//
-//   • "cloud" — start with an empty placeholder so React can render the
-//               loading splash, then async-fetch from Supabase. Local cache
-//               is used as an emergency fallback only if the cloud read
-//               fails. Writes always go to Supabase AND mirror to local
-//               (the local copy is purely for offline survival).
-const storedMode = getDataSourceMode();
-const initialMode: DataSource =
-  storedMode === "cloud" && !isSupabaseEnabled ? "local" : storedMode;
+//   • "local"  — read localStorage synchronously.
+//   • "shared" — show the local copy first, then load the shared folder
+//                (see the bottom of this file).
+const initialMode: DataSource = getDataSourceMode();
 
 function buildInitialFromPersisted() {
   const persisted = loadPersisted();
@@ -377,8 +305,8 @@ function buildInitialFromPersisted() {
 }
 
 const initialFromLocal = buildInitialFromPersisted();
-// In cloud mode we still seed from local synchronously so first paint isn't
-// blank — the async cloud fetch will replace it within a few hundred ms.
+// In shared mode we still seed from local synchronously so first paint isn't
+// blank — the folder read replaces it once it completes.
 const initialProjects = initialFromLocal.projects;
 const initialActiveId = initialFromLocal.activeProjectId;
 const initialApis = initialFromLocal.apis;
@@ -390,11 +318,7 @@ let recomputeTimer: number | undefined;
 
 /**
  * Persistence dispatcher. Always writes localStorage (it's free, sync, and
- * acts as backup). Only queues a cloud reconcile when the user is in "cloud"
- * mode AND Supabase is actually enabled.
- *
- * Cloud reconcile = upsert every local project + delete any cloud rows
- * whose id is no longer in the local set. See syncAllProjectsToCloud.
+ * acts as backup). In "shared" mode it also queues a write to the folder.
  */
 function persistAndSync(
   projects: Project[],
@@ -402,9 +326,7 @@ function persistAndSync(
   mode: DataSource
 ) {
   savePersisted(projects, activeProjectId);
-  if (mode === "cloud" && isSupabaseEnabled) {
-    queueCloudSave(projects);
-  } else if (mode === "shared") {
+  if (mode === "shared") {
     queueFolderSave(projects);
   }
 }
@@ -427,7 +349,7 @@ function scheduleRecompute(set: any, get: any, immediate = false) {
 /**
  * Apply a mutator to the active project, then mirror the result into the
  * top-level convenience fields (apis/reactors/window). Persists & queues
- * cloud sync. Caller is responsible for triggering `scheduleRecompute`
+ * shared-folder sync. Caller is responsible for triggering `scheduleRecompute`
  * when needed (some mutations don't change the schedule).
  */
 function mutateActive(
@@ -470,14 +392,11 @@ export const useStore = create<AppState>((set, get) => ({
   lastRecomputeMs: Date.now(),
   recentlyAddedStageId: null,
   hasPersistedChanges: isPersistedPresent(),
-  cloudEnabled: isSupabaseEnabled,
 
   // ─ Data source defaults ─────────────────────────────────────────
   dataSource: initialMode,
-  isHydrating:
-    (initialMode === "cloud" && isSupabaseEnabled) || initialMode === "shared",
-  cloudError: null,
-  lastCloudRead: null,
+  isHydrating: initialMode === "shared",
+  storageError: null,
   folderName: null,
   folderNeedsAccess: false,
 
@@ -581,7 +500,7 @@ export const useStore = create<AppState>((set, get) => ({
         if (!a.stages.some((s) => s.id === stageId)) return a;
         // Locate this API's first-stage id (lowest stageNo) so we can lock
         // it to []. Self-refs and unknown ids are filtered as defense in
-        // depth — UI guards against them but cloud edits could sneak in.
+        // depth — UI guards against them but imported or shared-folder data could sneak in.
         const sorted = [...a.stages].sort((x, y) => x.stageNo - y.stageNo);
         const firstId = sorted[0]?.id;
         const idSet = new Set(a.stages.map((s) => s.id));
@@ -1338,154 +1257,10 @@ export const useStore = create<AppState>((set, get) => ({
   // ─ Data source actions ──────────────────────────────────────────
   setDataSource: (mode) => {
     // "shared" needs a folder + permission: go through connectSharedFolder.
-    if (mode !== "cloud" && mode !== "local") return;
-    if (mode === "cloud" && !isSupabaseEnabled) {
-      set({ cloudError: "Supabase is not configured in this build." });
-      return;
-    }
+    if (mode !== "local") return;
     setDataSourceMode(mode);
-    set({ dataSource: mode, cloudError: null });
-    // If we just switched TO cloud, push current state up so the cloud
-    // table reflects what the user is seeing right now.
-    if (mode === "cloud") {
-      const state = get();
-      queueCloudSave(state.projects);
-    }
-  },
-
-  pushToCloud: async () => {
-    if (!isSupabaseEnabled) {
-      return { ok: false, error: "Supabase is not configured." };
-    }
-    const state = get();
-    try {
-      await syncAllProjectsToCloud(state.projects);
-      set({ cloudError: null });
-      return { ok: true };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      set({ cloudError: msg });
-      return { ok: false, error: msg };
-    }
-  },
-
-  pullFromCloud: async () => {
-    if (!isSupabaseEnabled) {
-      return { ok: false, error: "Supabase is not configured." };
-    }
-    set({ isHydrating: true, cloudError: null });
-    try {
-      const cloudProjects = await loadAllProjectsFromCloud();
-      if (!cloudProjects || cloudProjects.length === 0) {
-        set({
-          isHydrating: false,
-          lastCloudRead: {
-            at: Date.now(),
-            error: null,
-            isEmpty: true,
-            activeProjectId: null,
-            projects: [],
-          },
-        });
-        return { ok: false, error: "No projects found in Supabase." };
-      }
-      const projects = cloudProjects.map((p) => ({
-        ...p,
-        apis: refreshPaletteColors(p.apis).map(cascadePlannedBatches),
-      }));
-      // Active project is purely a per-browser preference. If the previously
-      // active id is still in the new set, keep it; otherwise fall back to
-      // the first project.
-      const prevActive = get().activeProjectId;
-      const activeId = projects.some((p) => p.id === prevActive)
-        ? prevActive
-        : projects[0].id;
-      const active = projects.find((p) => p.id === activeId)!;
-      const sched = runScheduler(active.apis, active.reactors, active.window);
-      set({
-        projects,
-        activeProjectId: activeId,
-        apis: active.apis,
-        reactors: active.reactors,
-        window: active.window,
-        schedule: sched,
-        hasPersistedChanges: true,
-        isHydrating: false,
-        lastCloudRead: summarizeProjects(projects, activeId),
-      });
-      // Mirror to local cache so a subsequent local-mode boot has fresh data.
-      savePersisted(projects, activeId);
-      return { ok: true };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      set({
-        isHydrating: false,
-        cloudError: msg,
-        lastCloudRead: {
-          at: Date.now(),
-          error: msg,
-          isEmpty: true,
-          activeProjectId: null,
-          projects: [],
-        },
-      });
-      return { ok: false, error: msg };
-    }
-  },
-
-  refreshCloudSnapshot: async () => {
-    if (!isSupabaseEnabled) {
-      const info: CloudReadInfo = {
-        at: Date.now(),
-        error: "Supabase is not configured.",
-        isEmpty: true,
-        activeProjectId: null,
-        projects: [],
-      };
-      set({ lastCloudRead: info });
-      return { ok: false, error: info.error! };
-    }
-    try {
-      const cloudProjects = await loadAllProjectsFromCloud();
-      if (!cloudProjects || cloudProjects.length === 0) {
-        const info: CloudReadInfo = {
-          at: Date.now(),
-          error: null,
-          isEmpty: true,
-          activeProjectId: null,
-          projects: [],
-        };
-        set({ lastCloudRead: info });
-        return { ok: true, info };
-      }
-      const info: CloudReadInfo = {
-        at: Date.now(),
-        error: null,
-        isEmpty: false,
-        // active project is a browser-local concept now; the cloud rows
-        // themselves don't carry it.
-        activeProjectId: null,
-        projects: cloudProjects.map((p) => ({
-          id: p.id,
-          name: p.name,
-          apiCount: p.apis.length,
-          reactorCount: p.reactors.length,
-        })),
-      };
-      set({ lastCloudRead: info });
-      return { ok: true, info };
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      const info: CloudReadInfo = {
-        at: Date.now(),
-        error: msg,
-        isEmpty: true,
-        activeProjectId: null,
-        projects: [],
-      };
-      set({ lastCloudRead: info });
-      return { ok: false, error: msg };
-    }
+    set({ dataSource: mode, storageError: null, folderNeedsAccess: false });
+    setIdleStatus();
   },
 
   connectSharedFolder: async (chooseNew) => {
@@ -1495,7 +1270,7 @@ export const useStore = create<AppState>((set, get) => ({
       } else if (!(await requestFolderPermission())) {
         return { ok: false, error: "Access to the shared folder was not granted." };
       }
-      set({ isHydrating: true, cloudError: null });
+      set({ isHydrating: true, storageError: null });
       const folderProjects = await loadAllProjectsFromFolder();
       setDataSourceMode("shared");
       if (folderProjects.length === 0) {
@@ -1525,7 +1300,7 @@ export const useStore = create<AppState>((set, get) => ({
       if (e instanceof DOMException && e.name === "AbortError") {
         return { ok: false, error: "No folder chosen." };
       }
-      set({ cloudError: `Shared folder: ${msg}` });
+      set({ storageError: `Shared folder: ${msg}` });
       return { ok: false, error: msg };
     }
   },
@@ -1579,82 +1354,8 @@ export const useStore = create<AppState>((set, get) => ({
   },
 }));
 
-// ─── Async cloud hydration on startup ──────────────────────────────────────────
-//
-// In CLOUD mode (default): cloud is the source of truth. We always replace
-// the locally-seeded state with whatever's in Supabase, even if local has
-// edits. This is the user-visible difference between cloud and local mode.
-// If the cloud read fails we keep the local-seeded state and surface a
-// `cloudError` so the Admin tab can show "fell back to local cache".
-//
-// In LOCAL mode: we never call Supabase on boot.
-if (initialMode === "cloud" && isSupabaseEnabled) {
-  setLoadingStatus();
-  void loadAllProjectsFromCloud()
-    .then((cloudProjects) => {
-      if (!cloudProjects || cloudProjects.length === 0) {
-        // No projects in cloud yet — seed it from whatever we have locally
-        // so the table is bootstrapped on next boot. Leave the user looking
-        // at the local seed for now.
-        const state = useStore.getState();
-        queueCloudSave(state.projects);
-        useStore.setState({
-          isHydrating: false,
-          lastCloudRead: {
-            at: Date.now(),
-            error: null,
-            isEmpty: true,
-            activeProjectId: null,
-            projects: [],
-          },
-        });
-        setIdleStatus();
-        return;
-      }
-      const projects = cloudProjects.map((p) => ({
-        ...p,
-        apis: refreshPaletteColors(p.apis).map(cascadePlannedBatches),
-      }));
-      // Active project is a per-browser preference; preserve it if still
-      // valid, otherwise fall back to the first project in the cloud set.
-      const state = useStore.getState();
-      const activeId = projects.some((p) => p.id === state.activeProjectId)
-        ? state.activeProjectId
-        : projects[0].id;
-      const active = projects.find((p) => p.id === activeId)!;
-      const sched = runScheduler(active.apis, active.reactors, active.window);
-      useStore.setState({
-        projects,
-        activeProjectId: activeId,
-        apis: active.apis,
-        reactors: active.reactors,
-        window: active.window,
-        schedule: sched,
-        hasPersistedChanges: true,
-        isHydrating: false,
-        lastCloudRead: summarizeProjects(projects, activeId),
-      });
-      // Mirror cloud → local so a future LOCAL-mode boot has fresh data.
-      savePersisted(projects, activeId);
-      setIdleStatus();
-    })
-    .catch((e) => {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.error("[sync] hydrate failed:", e);
-      useStore.setState({
-        isHydrating: false,
-        cloudError: `Cloud unavailable: ${msg}. Showing last local cache.`,
-        lastCloudRead: {
-          at: Date.now(),
-          error: msg,
-          isEmpty: true,
-          activeProjectId: null,
-          projects: [],
-        },
-      });
-      setIdleStatus();
-    });
-} else if (initialMode === "shared") {
+// ─── Shared-folder load on startup ─────────────────────────────────────────────
+if (initialMode === "shared") {
   // Shared-folder mode: load straight away if the browser still has access;
   // otherwise keep the local cache on screen and ask for one click.
   setLoadingStatus();
@@ -1667,7 +1368,7 @@ if (initialMode === "cloud" && isSupabaseEnabled) {
         useStore.setState({
           isHydrating: false,
           folderNeedsAccess: true,
-          cloudError:
+          storageError:
             perm === "none"
               ? "No shared folder chosen yet. Click 'Shared folder' to pick one."
               : "Click Reconnect to give the browser access to the shared folder again. Showing last local copy until then.",
@@ -1688,18 +1389,18 @@ if (initialMode === "cloud" && isSupabaseEnabled) {
       console.error("[shared-folder] load failed:", e);
       useStore.setState({
         isHydrating: false,
-        cloudError: `Shared folder unavailable: ${msg}. Showing last local copy.`,
+        storageError: `Shared folder unavailable: ${msg}. Showing last local copy.`,
       });
       setIdleStatus();
     }
   })();
 } else {
-  // local mode (or supabase disabled) → already seeded synchronously
+  // local mode → already seeded synchronously
   useStore.setState({ isHydrating: false });
 }
 
 setFolderErrorHandler((msg) =>
-  useStore.setState({ cloudError: msg ? `Shared folder: ${msg}` : null })
+  useStore.setState({ storageError: msg ? `Shared folder: ${msg}` : null })
 );
 
 /** Replace in-memory projects with a freshly loaded set (shared folder). */
@@ -1722,7 +1423,7 @@ function applyLoadedProjects(loaded: Project[]) {
     schedule: runScheduler(active.apis, active.reactors, active.window),
     hasPersistedChanges: true,
     isHydrating: false,
-    cloudError: null,
+    storageError: null,
   });
   // Keep a local copy so the app still opens if the server is unreachable.
   savePersisted(projects, activeId);

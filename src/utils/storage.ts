@@ -13,7 +13,7 @@ import { refreshPaletteColors } from "../data/seed";
 //   v1: { v: 1, apis, reactors?, window? }                           — legacy single-namespace
 //   v2: { v: 2, projects, activeProjectId }                          — multi-project flat
 //   v3: split into TWO keys —
-//        pharma:projects:v3      = Project[] (the same set as in cloud)
+//        pharma:projects:v3      = Project[] (mirrors the shared folder in shared mode)
 //        pharma:activeProjectId  = string    (per-browser preference)
 //   We keep the v1/v2 reader for one-shot migration to v3.
 const PROJECTS_KEY = "pharma:projects:v3";
@@ -25,7 +25,8 @@ const LEGACY_KEY = "pharma:apis:v1";
 
 const DATA_SOURCE_KEY = "pharma:dataSource:v1";
 
-export type DataSource = "cloud" | "local" | "shared";
+/** "cloud" (Supabase) was removed; a browser that still has it stored opens in "local". */
+export type DataSource = "local" | "shared";
 
 interface PersistedV1 {
   v: 1;
@@ -382,12 +383,12 @@ export function markGuideSeen(): void {
 // ─── Mode preference ───────────────────────────────────────────────────────
 
 export function getDataSourceMode(): DataSource {
-  // Default is "local": the old Supabase project no longer exists, so a
-  // fresh browser should not start by trying to reach it.
+  // Default is "local". The old "cloud" (Supabase) mode was removed, so a
+  // browser that still has it stored also opens in local mode.
   if (typeof window === "undefined") return "local";
   try {
     const v = window.localStorage.getItem(DATA_SOURCE_KEY);
-    if (v === "cloud" || v === "shared") return v;
+    if (v === "shared") return v;
     return "local";
   } catch {
     return "local";
@@ -434,7 +435,7 @@ export function persistedSavedAt(): number | null {
 //   "SSR" | "Intermediate" | "Small" | "Medium"           → "SS"
 //   "GLR" | "Cleanroom"    | "Large"                      → "GL"
 //   anything else (incl. undefined) → "SS" (most common default)
-// Exported because services/sync.ts uses it on cloud reads too.
+// Exported because services/sync.ts uses it on shared-folder reads too.
 export function migrateMoc(value: unknown): Reactor["moc"] {
   if (
     value === "SS" ||
@@ -457,7 +458,7 @@ export const migrateReactorClass = migrateMoc;
 /**
  * Normalize the `inputStageIds` DAG-predecessor field for every stage of
  * an API in place. Used by both the local v1/v2/v3 hydrators here and the
- * cloud-row reader in services/sync.ts so every load path produces the
+ * shared-folder reader in services/sync.ts so every load path produces the
  * same canonical shape.
  *
  * Rules (matching types.ts doc):
@@ -552,7 +553,7 @@ function normalizeReactorSubstitutes(
  * topology field — or rows with garbled data — keep behaving like the
  * old linear-chain APIs.
  *
- * Exported for sync.ts so cloud reads use the same allow-list.
+ * Exported for sync.ts so shared-folder reads use the same allow-list.
  */
 export function normalizeApiTopology(value: unknown): ApiTopology {
   if (value === "linear" || value === "parallel" || value === "side_chains") {
@@ -570,7 +571,7 @@ export function normalizeApiTopology(value: unknown): ApiTopology {
  * Currently only `kind === "side-chain"` is recognised. The shape:
  *   { kind: "side-chain", baseStageId: string, factor: number > 0 }
  *
- * Exported so sync.ts can apply the same canonicalization on cloud rows.
+ * Exported so sync.ts can apply the same canonicalization on shared-folder files.
  */
 export function normalizeCascadePolicy(
   value: unknown

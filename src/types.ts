@@ -408,6 +408,11 @@ export interface BatchScheduleEntry {
   campaignNo?: number;
   /** Target fiscal quarter (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) of `campaignNo`. */
   targetQuarter?: number;
+  /** Campaign's target quarter in its own fiscal year, clamped to the API
+   *  window: [targetStartMs, targetEndMs). Camp/yr repeats every year, so the
+   *  quarter index alone does not say which year. */
+  targetStartMs?: number;
+  targetEndMs?: number;
   /** Fiscal quarter (0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar) in which the batch starts;
    *  -1 when it starts outside the API window. */
   quarter?: number;

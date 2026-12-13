@@ -19,14 +19,15 @@ import { runScheduler } from "./scheduler";
 import {
   QUARTER_COUNT,
   campaignCountOf,
-  campaignQuarterTargets,
   campaignSizes,
+  campaignSlots,
   isCampaignMode,
   quarterIndexIn,
   quarterStartOf,
   quarterEndOf,
   sinkStageIds,
 } from "./campaigns";
+import { fiscalQuarterIndex, fiscalYearLabel, fiscalYearStartMs } from "../utils/dates";
 
 export const NO_CLEANROOM = "(no cleanroom)";
 
@@ -44,6 +45,11 @@ export interface CampaignRow {
   cleanroom: string;
   campaignNo: number; // 1-based
   targetQuarter: number; // 0..3
+  /** Fiscal year of the target quarter, e.g. "FY27-28". */
+  targetYear: string;
+  /** Target quarter clamped to the API window: [targetStartMs, targetEndMs). */
+  targetStartMs: number;
+  targetEndMs: number;
   requiredBatches: number;
   scheduledBatches: number;
   startMs: number | null;
@@ -207,7 +213,9 @@ export function buildCampaignReport(
   options: { computeEarliest?: boolean } = {}
 ): CampaignReport {
   const computeEarliest = options.computeEarliest !== false;
-  // Fiscal quarters (Q1 Apr–Jun … Q4 Jan–Mar) as they occur in the plan window.
+  // Fiscal quarters (Q1 Apr–Jun … Q4 Jan–Mar). startMs/endMs are the first
+  // occurrence in the plan window; `ranges` are every occurrence (one per
+  // fiscal year), used to total utilisation across a multi-year window.
   const quarters = Array.from({ length: QUARTER_COUNT }, (_, q) => ({
     label: `Q${q + 1}`,
     startMs: quarterStartOf(q, planWindow.startMs, planWindow.endMs),
@@ -231,17 +239,18 @@ export function buildCampaignReport(
   const campaignApis = apis.filter(isCampaignMode);
 
   for (const api of campaignApis) {
-    const C = campaignCountOf(api);
+    const perYear = campaignCountOf(api);
     const cleanroom = cleanroomOfApi(api, reactors);
-    const { targets, issue } = campaignQuarterTargets(api);
+    // Camp/yr repeats in every fiscal year of the window: C = all campaigns.
+    const { slots, issue } = campaignSlots(api);
+    const C = slots.length;
     if (issue) issues.push({ severity: "warn", apiName: api.name, msg: issue });
-    const span = api.window.endMs - api.window.startMs;
-    const days = span / (24 * H);
-    if (days < 330 || days > 400)
+    const windowYears = Math.round((api.window.endMs - api.window.startMs) / (365.25 * 24 * H));
+    if (C !== perYear * windowYears)
       issues.push({
         severity: "info",
         apiName: api.name,
-        msg: `Plan window is ${Math.round(days)} days, not a year — "per year" campaigns are distributed over the four quarters of this window.`,
+        msg: `Plan window covers part of a fiscal year — ${C} campaign(s) planned (${perYear}/yr; only quarters at least half inside the window get a campaign).`,
       });
 
     const sinks = sinkStageIds(api);
@@ -254,7 +263,10 @@ export function buildCampaignReport(
       apiColor: api.color,
       cleanroom,
       campaignNo: c + 1,
-      targetQuarter: targets[c] ?? 0,
+      targetQuarter: slots[c].quarter,
+      targetYear: fiscalYearLabel(slots[c].key),
+      targetStartMs: slots[c].startMs,
+      targetEndMs: slots[c].endMs,
       requiredBatches: 0,
       scheduledBatches: 0,
       startMs: null,
@@ -277,7 +289,7 @@ export function buildCampaignReport(
             C - s.plannedBatches === 1
               ? `campaign ${C} has`
               : `campaigns ${s.plannedBatches + 1}–${C} have`
-          } no batches. Raise the target kg or lower campaigns/yr.`,
+          } no batches (${C} campaigns = ${perYear}/yr over the window). Raise the target kg or lower campaigns/yr.`,
         });
       if (s.reactorPool.filter((id) => reactorById.has(id)).length === 0)
         issues.push({
@@ -315,21 +327,23 @@ export function buildCampaignReport(
       } else if (r.endMs! > api.window.endMs) {
         r.status = "outside-window";
         r.reason = `Ends ${new Date(r.endMs!).toISOString().slice(0, 10)}, after the plan window — capacity or material is insufficient within the window.`;
-      } else if (r.startQuarter !== r.targetQuarter || r.endQuarter !== r.targetQuarter) {
+      } else if (r.startMs! < r.targetStartMs || r.endMs! > r.targetEndMs) {
         r.status = "spilled";
         const fb = firstBatchOf[c]!;
         const ready = materialReadyFor(api, fb.stageId, fb.batchNo, batchesByStage);
-        const where =
-          r.startQuarter !== r.targetQuarter
-            ? `Starts in Q${(r.startQuarter ?? 0) + 1}`
-            : `Runs into Q${(r.endQuarter ?? 0) + 1}`;
+        const startsOff = r.startMs! < r.targetStartMs || r.startMs! >= r.targetEndMs;
+        const qName = (ms: number) =>
+          `Q${fiscalQuarterIndex(ms) + 1} ${fiscalYearLabel(ms)}`;
+        const where = startsOff
+          ? `Starts in ${qName(r.startMs!)}`
+          : `Runs into ${qName(r.endMs! - 1)}`;
         const cause =
-          r.startQuarter !== r.targetQuarter && ready !== null && ready >= fb.startMs - H
+          startsOff && ready !== null && ready >= fb.startMs - H
             ? `intermediate material released only on ${new Date(ready).toISOString().slice(0, 10)}`
-            : r.startQuarter !== r.targetQuarter
+            : startsOff
             ? "final-stage reactors / cleanroom occupied by other campaigns"
             : "campaign duration exceeds the time left in the quarter";
-        r.reason = `${where} (target Q${r.targetQuarter + 1}) — ${cause}.`;
+        r.reason = `${where} (target Q${r.targetQuarter + 1} ${r.targetYear}) — ${cause}.`;
       } else {
         r.status = "on-target";
       }
@@ -419,7 +433,20 @@ export function buildCampaignReport(
       if (arr) arr.push([b.startMs, b.endMs]);
       else intervalsByReactor.set(rid, [[b.startMs, b.endMs]]);
     }
-  const qHours = quarters.map((q) => (q.endMs - q.startMs) / H);
+  // Every occurrence of each fiscal quarter inside the plan window.
+  const qRanges: [number, number][][] = quarters.map(() => []);
+  for (
+    let qs = fiscalYearStartMs(planWindow.startMs);
+    qs < planWindow.endMs;
+    qs = new Date(new Date(qs).getFullYear(), new Date(qs).getMonth() + 3, 1).getTime()
+  ) {
+    const d = new Date(qs);
+    const qe = new Date(d.getFullYear(), d.getMonth() + 3, 1).getTime();
+    const s = Math.max(qs, planWindow.startMs);
+    const e = Math.min(qe, planWindow.endMs);
+    if (e > s) qRanges[fiscalQuarterIndex(qs)].push([s, e]);
+  }
+  const qHours = qRanges.map((rs) => rs.reduce((a, [s, e]) => a + (e - s) / H, 0));
   const yearHours = qHours.reduce((a, b) => a + b, 0);
   const apisByReactor = new Map<string, Set<string>>();
   for (const b of schedule.batches)
@@ -431,7 +458,7 @@ export function buildCampaignReport(
 
   const equipment: UtilRow[] = reactors.map((r) => {
     const iv = intervalsByReactor.get(r.id) ?? [];
-    const busy = quarters.map((q) => busyHoursIn(iv, q.startMs, q.endMs));
+    const busy = qRanges.map((rs) => rs.reduce((a, [s, e]) => a + busyHoursIn(iv, s, e), 0));
     return {
       id: r.id,
       label: r.name || r.id,
@@ -484,7 +511,7 @@ export function buildCampaignReport(
   if (clashes.length > 0)
     issues.push({
       severity: "error",
-      msg: `${clashes.length} batch(es) are double-booked on a reactor — see the Clash tab.`,
+      msg: `${clashes.length} batch(es) are double-booked on a reactor — see the Schedule tab (Clash flag).`,
     });
 
   const totals = {

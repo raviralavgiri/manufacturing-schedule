@@ -2,7 +2,7 @@ import { API_COLS, API_SHEET_LABELS } from "./excelLayout";
 import { toPng } from "html-to-image";
 import type { API, Reactor, ScheduleResult, StageMaster } from "../types";
 import type { WeekBucket } from "./dates";
-import { fmtDateTime } from "./dates";
+import { fiscalYearLabel, fmtDateTime } from "./dates";
 import { buildStageKindMap } from "./stageKind";
 import { addDynamicGanttSheets } from "./dynamicGantt";
 import { formatStageSequence } from "./stageSequence";
@@ -615,7 +615,9 @@ function renderScheduleSheet(
       reactorPoolCell,
       reactors.find((x) => x.id === b.reactorId)?.productionBlock ?? "",
       b.campaignNo ? `C${b.campaignNo}` : "",
-      b.targetQuarter != null ? `Q${b.targetQuarter + 1}` : "",
+      b.targetQuarter != null
+        ? `Q${b.targetQuarter + 1}${b.targetStartMs != null ? ` ${fiscalYearLabel(b.targetStartMs)}` : ""}`
+        : "",
       b.quarter == null ? "" : b.quarter < 0 ? "Ovr" : `Q${b.quarter + 1}`,
       fmtDateTime(b.startMs),
       fmtDateTime(b.endMs),

@@ -4,7 +4,7 @@
 
 A web app that plans a year of pharmaceutical API production. You describe your products (APIs), their process stages and your equipment. The app works out how many batches each stage needs and books every batch onto a reactor, without double-booking. It then shows the plan as tables, a Gantt chart, occupancy views and a dashboard, and exports everything to Excel.
 
-It replaces an Excel-based scheduler. Changes are recalculated instantly, and the plan is saved in your browser, with optional cloud sync.
+It replaces an Excel-based scheduler. Changes are recalculated instantly, and the plan is saved in your browser or in a shared network folder that the whole team uses.
 
 ---
 
@@ -20,7 +20,7 @@ It replaces an Excel-based scheduler. Changes are recalculated instantly, and th
 8. [Reading the Gantt chart](#8-reading-the-gantt-chart)
 9. [Dashboard](#9-dashboard)
 10. [Excel import and export](#10-excel-import-and-export)
-11. [Saving, projects and cloud sync](#11-saving-projects-and-cloud-sync)
+11. [Saving, projects and the shared folder](#11-saving-projects-and-the-shared-folder)
 12. [For developers](#12-for-developers)
 
 ---
@@ -77,7 +77,7 @@ Yellow cells are inputs: edit any of them and the whole schedule recalculates wi
 | **PCO** (Product Change Over) | Cleaning time needed before a reactor switches to a different product or stage. |
 | **Campaign cleaning** | A cleaning that's forced when the same product runs continuously on a reactor for more than 34 days. |
 | **Block / cleanroom** | A production block groups reactors. Reactors classed **CL** are cleanroom reactors; **INT** are intermediate reactors. |
-| **Campaign** | A group of final-stage batches made together in one continuous run. With 4 campaigns per year, there is one campaign per quarter. |
+| **Campaign** | A group of final-stage batches made together in one continuous run. With 4 campaigns per year, there is one campaign per quarter, in every year of the plan window. |
 | **Quarter** | A fiscal quarter of 3 calendar months: **Q1** Apr–Jun, **Q2** Jul–Sep, **Q3** Oct–Dec, **Q4** Jan–Mar. |
 | **FY / Ovr** | A batch inside its API's plan window is **FY**; one that spills outside is **Ovr** (overflow). |
 
@@ -164,8 +164,9 @@ Fork (one start, several products)
 
 Use this when products run in campaigns spread over the year, often sharing a cleanroom.
 
-- **Camp/yr** (APIs tab): the number of campaigns per year. The final stage's batches are split evenly into that many campaigns. For example, 4 campaigns gives one per quarter (Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar). Each campaign starts no earlier than its quarter, runs in one shot, and starts as soon as its intermediates allow.
-- **Q split** (optional): a custom spread such as `2,0,1,1` (Q1–Q4). It must add up to Camp/yr.
+- **Camp/yr** (APIs tab): the number of campaigns per fiscal year (Apr–Mar). The campaigns repeat in **every** fiscal year of the API's plan window, so 4 campaigns/yr over a 3-year window is 12 campaigns, and over 01-04-2027 → 31-03-2031 it is 16. With 4/yr there is one campaign in every quarter (Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar) of every year. The final stage's batches (set by **Target (kg)** for the whole window) are split evenly over all the campaigns. Each campaign starts no earlier than its own quarter, runs in one shot, and starts as soon as its intermediates allow.
+- **Partial years:** a campaign is planned only in a quarter that lies at least half inside the plan window.
+- **Q split** (optional): a custom spread such as `2,0,1,1` (Q1–Q4), applied to each year. It must add up to Camp/yr.
 - **Intermediates:** in campaign mode, intermediates run as early as material and equipment allow, so they're ready in good time.
 - **Campaign sequence** (Q-Plan tab): for each cleanroom and quarter, set the order APIs run in, e.g. Q3 = API3 → API2 → API4 → API1. A later API waits until the earlier ones' campaigns are booked. Blank = automatic order.
 - **Never silently changed:** the app never adds or drops a campaign. Anything it can't meet is listed on the Dashboard with the reason, such as too few batches, a quarter split that doesn't add up, an overloaded cleanroom, or a stage with no reactors.
@@ -255,12 +256,12 @@ Sl.No · Unit · Block · Class (CL/INT) · Name (ID) · MOC · Agitator · Capa
 
 ---
 
-## 11. Saving, projects and cloud sync
+## 11. Saving, projects and the shared folder
 
 - **Automatic saving:** your work is saved in this browser automatically.
 - **Projects:** use the switcher in the header to keep several independent plans (create, rename, duplicate, delete).
 - **Shared folder (recommended for teams):** saves every project as a file in a folder on a network share, for example the company common drive, so everyone who points the app at that folder works on the same data. Use Microsoft Edge or Google Chrome.
-- **Cloud sync (optional):** uses Supabase, which lets the same plan open on several devices. The sync badge (top-right) shows its status.
+- **Local:** the other choice on the storage badge; the plan stays in this browser only.
 
 **Setting up the shared folder:**
 
@@ -271,15 +272,9 @@ Sl.No · Unit · Block · Class (CL/INT) · Name (ID) · MOC · Agitator · Capa
 
 Each project is a file in `scheduler-data\` inside the chosen folder. Two people can edit different projects at the same time. If someone else saves the project you are editing, your next save is stopped with a message asking you to reload, so nobody's work is silently overwritten. A copy is also kept in the browser, so the app still opens if the server is unreachable.
 
-**Using the same workspace on another device:**
+**Using the same plan on another computer:** open the app there, choose **Shared folder** and pick the same folder.
 
-1. Copy the workspace ID with the copy icon on the sync badge.
-2. On the other browser, open the developer console and run:
-
-   ```javascript
-   localStorage.setItem("pharma:workspaceId:v1", "PASTE-ID-HERE");
-   location.reload();
-   ```
+The former Cloud (Supabase) option has been removed. A browser that was still set to Cloud opens in Local mode with its last saved copy; choose **Shared folder** to share it with the team.
 
 ---
 
@@ -295,36 +290,20 @@ Each project is a file in `scheduler-data\` inside the chosen folder. Two people
 | Preview the build | `npm run preview` |
 | Scheduler sanity check | `npx tsx scripts/verify.mjs` |
 | Campaign scheduler check (4 APIs, 16 campaigns) | `npx tsx scripts/verify-campaigns.mjs` |
+| Multi-year Camp/yr check (2 APIs, 4 years, 16 campaigns each) | `npx tsx scripts/verify-multiyear-campaigns.mjs` |
 | Excel export → import round trip | `npx tsx scripts/verify-excel-roundtrip.mts` |
 
 **Deploy:** every push to `main` runs `.github/workflows/deploy.yml`, which builds the app and publishes it to GitHub Pages.
 
-### Cloud sync setup (Supabase, free tier)
-
-1. Create a project at [supabase.com](https://supabase.com).
-2. In **SQL Editor**, run `supabase/schema.sql`.
-3. From **Settings → API**, copy the project URL and the publishable (anon) key.
-4. Encode them into the bundle:
-
-   ```bash
-   npm run obfuscate-credentials -- "https://YOUR.supabase.co" "sb_publishable_YOUR_KEY"
-   ```
-
-   Paste the printed `ENCODED_URL` and `ENCODED_KEY` into `src/config/supabaseConfig.ts`, then push to `main`.
-5. **Local development:** copy `.env.example` to `.env.development.local` and fill in the values. Don't use `.env.local`; Vite also reads it for production builds.
-
-The credentials are obfuscated, not encrypted. The real protection is the row-level security policies in `supabase/schema.sql`.
-
 ### How data is stored
 
 - **Browser storage:** localStorage keys `pharma:projects:v3` (all projects) and `pharma:activeProjectId:v3`.
-- **Cloud:** the Supabase `workspaces` table, saved about 0.8 s after edits.
 - **Shared folder:** one JSON file per project in `<chosen folder>/scheduler-data/`, written via the browser's File System Access API (`src/services/sharedFolder.ts`). The folder handle is kept in IndexedDB.
-- **Startup order:** the chosen source (shared folder or cloud) → browser storage → built-in sample data. A browser that has never chosen a source starts in local mode.
+- **Startup order:** the shared folder (when chosen) → browser storage → built-in sample data. A browser that has never chosen a source starts in local mode.
 
 ### Tech stack
 
-React 18 · TypeScript 5 · Vite 5 · Tailwind CSS 3 · Zustand 5 (state) · Recharts 2 · date-fns 3 · ExcelJS 4 · html-to-image · lucide-react · Supabase JS 2.
+React 18 · TypeScript 5 · Vite 5 · Tailwind CSS 3 · Zustand 5 (state) · Recharts 2 · date-fns 3 · ExcelJS 4 · html-to-image · lucide-react.
 
 ### Where things live
 
@@ -351,10 +330,9 @@ src/
 │   ├── excelLayout.ts        API sheet column positions (shared by both)
 │   ├── storage.ts            Browser storage + data migration
 │   └── …                     Dates, buckets, validation, theme
-├── services/                 Supabase client + cloud sync
+├── services/                 Shared-folder storage + save status
 ├── data/seed.ts              Sample data (20 APIs, 20 reactors)
 ├── store.ts                  App state and actions
 └── types.ts                  Data types (API, Stage, Reactor, Batch, …)
-scripts/                      Checks above + credential encoder
-supabase/schema.sql           Cloud database setup
+scripts/                      Checks above
 ```

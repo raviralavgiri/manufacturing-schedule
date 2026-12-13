@@ -224,7 +224,7 @@ export default function CampaignPlanPanel({
                         <td className="py-1.5 pr-3 font-mono text-ink-200">{c.cleanroom}</td>
                         <td className="py-1.5 pr-3 font-mono text-ink-200">C{c.campaignNo}</td>
                         <td className="py-1.5 pr-3 font-mono text-ink-200">
-                          Q{c.targetQuarter + 1}
+                          Q{c.targetQuarter + 1} {c.targetYear}
                         </td>
                         <td className="py-1.5 pr-3 font-mono text-ink-200">
                           {c.startMs !== null ? fmtDate(c.startMs) : "—"}

@@ -4,7 +4,7 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
-  Cloud,
+  FolderOpen,
   Database,
   FlaskConical,
   Gauge,
@@ -168,26 +168,25 @@ const STEPS: Step[] = [
   },
   {
     title: "Data, sharing & where to come back to",
-    icon: <Cloud size={28} className="text-cyan-300" />,
+    icon: <FolderOpen size={28} className="text-cyan-300" />,
     body: (
       <div className="space-y-3 text-sm">
         <p>
           The pill in the top right (
           <span className="rounded-md border border-cyan-300/30 bg-cyan-300/5 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-            Cloud ready ▾
+            Folder ready ▾
           </span>
-          ) is your data-source switch. Click it to:
+          ) is your data-source switch. Click it to choose:
         </p>
         <ul className="space-y-1.5 pl-4">
           <li className="list-disc">
-            Toggle between <span className="font-semibold text-cyan-300">Cloud</span>{" "}
-            (Supabase, default) and{" "}
-            <span className="font-semibold text-violet-300">Local</span>{" "}
-            (browser only).
+            <span className="font-semibold text-cyan-300">Shared folder</span> — a
+            common network folder. Everyone who opens the same folder works on the
+            same projects; every edit is saved there.
           </li>
           <li className="list-disc">
-            Copy the active <span className="font-mono">project id</span> —
-            paste it into another browser to share the same data.
+            <span className="font-semibold text-violet-300">Local</span> — this
+            browser only.
           </li>
         </ul>
         <p>

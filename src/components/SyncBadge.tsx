@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Cloud,
   CloudOff,
   Loader2,
   Check,
@@ -20,7 +19,6 @@ import {
   type SyncStatus,
 } from "../services/sync";
 import { useStore } from "../store";
-import { isSupabaseEnabled } from "../services/supabase";
 import type { DataSource } from "../utils/storage";
 import { isSharedFolderSupported } from "../services/sharedFolder";
 
@@ -34,9 +32,9 @@ const STATUS_META: Record<
     icon: <CloudOff size={11} />,
   },
   idle: {
-    label: "Cloud ready",
+    label: "Folder ready",
     tone: "border-cyan-300/30 bg-cyan-300/5 text-cyan-300",
-    icon: <Cloud size={11} />,
+    icon: <FolderOpen size={11} />,
   },
   loading: {
     label: "Loading…",
@@ -64,8 +62,8 @@ const STATUS_META: Record<
 
 /**
  * SyncBadge — a clickable pill in the top bar that:
- *   1. shows the live cloud sync status (idle / syncing / synced / error / disabled),
- *   2. opens a small popover with the Cloud ↔ Local data source toggle when clicked.
+ *   1. shows the live save status of the shared folder (or "Local only"),
+ *   2. opens a small popover to choose Shared folder or Local storage.
  *
  * This replaces the dedicated Admin tab. The mode toggle is the only knob,
  * surfaced in the same place where the user can see whether sync is healthy.
@@ -79,7 +77,7 @@ export default function SyncBadge() {
   const ref = useRef<HTMLDivElement>(null);
 
   const dataSource = useStore((s) => s.dataSource);
-  const cloudError = useStore((s) => s.cloudError);
+  const storageError = useStore((s) => s.storageError);
   const setDataSource = useStore((s) => s.setDataSource);
   const connectSharedFolder = useStore((s) => s.connectSharedFolder);
   const folderName = useStore((s) => s.folderName);
@@ -151,10 +149,7 @@ export default function SyncBadge() {
     setDataSource(mode);
     setOpMessage({
       tone: "ok",
-      text:
-        mode === "cloud"
-          ? "Switched to Cloud. Future writes will sync to Supabase."
-          : "Switched to Local. Data stays in this browser only.",
+      text: "Switched to Local. Data stays in this browser only.",
     });
   };
 
@@ -219,24 +214,15 @@ export default function SyncBadge() {
               </div>
             )}
             <ModeRow
-              active={dataSource === "cloud"}
-              disabled={!isSupabaseEnabled}
-              onSelect={() => handleSwitch("cloud")}
-              title="CL"
-              fullName="Cloud (Supabase)"
-              icon={<Cloud size={14} />}
-            />
-            <ModeRow
               active={dataSource === "local"}
               onSelect={() => handleSwitch("local")}
-              title="L"
-              fullName="Local (Browser)"
+              title="Local"
+              fullName="Local (this browser only)"
               icon={<HardDrive size={14} />}
             />
           </div>
 
-          {/* Conditional warnings only — kept because they signal real
-              problems (e.g., Supabase mis-configured). */}
+          {/* Conditional warnings only — kept because they signal real problems. */}
           {!isSharedFolderSupported && (
             <div className="mx-2 mb-2 flex items-start gap-2 rounded-md border border-amber-300/30 bg-amber-300/5 p-2 text-[10px] text-amber-200">
               <ShieldAlert size={12} className="mt-0.5 shrink-0" />
@@ -244,17 +230,10 @@ export default function SyncBadge() {
             </div>
           )}
 
-          {!isSupabaseEnabled && (
-            <div className="mx-2 mb-2 flex items-start gap-2 rounded-md border border-amber-300/30 bg-amber-300/5 p-2 text-[10px] text-amber-200">
-              <ShieldAlert size={12} className="mt-0.5 shrink-0" />
-              <div>Cloud unavailable.</div>
-            </div>
-          )}
-
-          {cloudError && (
+          {storageError && (
             <div className="mx-2 mb-2 flex items-start gap-2 rounded-md border border-rose-300/30 bg-rose-400/10 p-2 text-[10px] text-rose-200">
               <AlertCircle size={12} className="mt-0.5 shrink-0" />
-              <div>{cloudError}</div>
+              <div>{storageError}</div>
             </div>
           )}
 
@@ -294,7 +273,7 @@ function ModeRow({
   active: boolean;
   disabled?: boolean;
   onSelect: () => void;
-  /** Compact button label, e.g. "CL" / "L". */
+  /** Compact button label, e.g. "Shared folder" / "Local". */
   title: string;
   /** Hover tooltip with the full descriptive name. */
   fullName: string;

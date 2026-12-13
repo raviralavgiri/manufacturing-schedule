@@ -123,7 +123,7 @@ export default function App() {
   const replaceProjectData = useStore((s) => s.replaceProjectData);
 
   // Welcome guide — auto-opens on first visit, reopenable from the top-bar
-  // help button anytime. Defer the open until after the cloud-hydrate splash
+  // help button anytime. Defer the open until after the shared-folder load splash
   // finishes so the guide doesn't fight the loading indicator.
   const [guideOpen, setGuideOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -142,8 +142,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen w-full">
-      {/* Cloud-mode boot splash. Only shown for the few hundred ms while
-          loadFromCloud() is in flight. Doesn't block interaction beyond
+      {/* Shared-folder boot splash. Only shown for the few hundred ms while
+          the shared folder is being read. Doesn't block interaction beyond
           that — the local-seeded state is already painted underneath. */}
       {isHydrating && (
         <div className="pointer-events-none fixed right-4 top-4 z-50 flex items-center gap-2 rounded-lg border border-cyan-300/30 bg-ink-950/80 px-3 py-2 text-[11px] font-semibold text-cyan-300 shadow-glow backdrop-blur-md">

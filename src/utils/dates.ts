@@ -152,3 +152,16 @@ export function nextFiscalQuarterStartMs(ms: number): number {
   const d = new Date(fiscalQuarterStartMs(ms));
   return new Date(d.getFullYear(), d.getMonth() + 3, 1).getTime();
 }
+
+/** First ms (1 April, local time) of the fiscal year that contains `ms`. */
+export function fiscalYearStartMs(ms: number): number {
+  const d = new Date(ms);
+  const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+  return new Date(y, 3, 1).getTime();
+}
+
+/** Short fiscal-year label of `ms`, e.g. "FY27-28" for any date Apr 2027 – Mar 2028. */
+export function fiscalYearLabel(ms: number): string {
+  const y = new Date(fiscalYearStartMs(ms)).getFullYear();
+  return `FY${String(y % 100).padStart(2, "0")}-${String((y + 1) % 100).padStart(2, "0")}`;
+}

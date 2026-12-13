@@ -193,13 +193,13 @@ export default function ApisTab() {
                 <Th
                   align="right"
                   yellow
-                  title="Campaigns per year. Set a number to schedule this API campaign-wise: the final stage's batches are split into this many campaigns distributed over Q1–Q4 (4 = one per quarter) and intermediates run as early as feasible. Quarters are fiscal: Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar. Blank = one gap-free API campaign that finishes as soon as the intermediates allow."
+                  title="Campaigns per fiscal year. Set a number to schedule this API campaign-wise: the campaigns repeat in every fiscal year of the plan window (4/yr over 3 years = 12 campaigns, one per quarter), the final stage's batches are split evenly over all of them and intermediates run as early as feasible. Quarters are fiscal: Q1 Apr–Jun, Q2 Jul–Sep, Q3 Oct–Dec, Q4 Jan–Mar. Blank = one gap-free API campaign that finishes as soon as the intermediates allow."
                 >
                   Camp/yr
                 </Th>
                 <Th
                   yellow
-                  title="Optional campaign split over Q1,Q2,Q3,Q4 (e.g. 2,0,1,1). Must add up to Camp/yr. Blank = even distribution."
+                  title="Optional campaign split over Q1,Q2,Q3,Q4 of each year (e.g. 2,0,1,1). Must add up to Camp/yr. Blank = even distribution."
                 >
                   Q split
                 </Th>
@@ -278,7 +278,7 @@ export default function ApisTab() {
                               Number.isFinite(v) ? v : undefined
                             )
                           }
-                          title="Campaigns per year (blank = legacy scheduling)."
+                          title="Campaigns per fiscal year, repeated every year of the plan window (blank = no campaigns)."
                         />
                       </td>
                       <td className="px-3 py-2">

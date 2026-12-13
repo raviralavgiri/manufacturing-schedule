@@ -2,6 +2,9 @@
  * Campaign-mode helpers shared by the scheduler and the campaign report.
  *
  * Campaign mode is enabled per API by setting `api.campaignsPerYear > 0`.
+ * "Per year" means per FISCAL year (Apr–Mar): the campaigns of one year are
+ * repeated in every fiscal year of the API's plan window, so 4 campaigns/yr
+ * over a 3-year window is 12 campaigns (see `campaignSlots`).
  * Quarters are fiscal quarters of 3 calendar months: Q1 Apr–Jun, Q2 Jul–Sep,
  * Q3 Oct–Dec, Q4 Jan–Mar (index 0..3), the same definition the scheduler uses.
  *
@@ -11,6 +14,7 @@ import type { API, StageMaster } from "../types";
 import {
   fiscalQuarterIndex,
   fiscalQuarterStartMs,
+  fiscalYearStartMs,
   nextFiscalQuarterStartMs,
 } from "../utils/dates";
 
@@ -25,7 +29,7 @@ export function isCampaignMode(api: API): boolean {
   );
 }
 
-/** Number of campaigns per year (0 when not in campaign mode). */
+/** Number of campaigns per fiscal year (0 when not in campaign mode). */
 export function campaignCountOf(api: API): number {
   return isCampaignMode(api) ? Math.round(api.campaignsPerYear as number) : 0;
 }
@@ -72,6 +76,67 @@ export function campaignQuarterTargets(api: API): CampaignQuarterTargets {
     for (let i = 0; i < n; i++) targets.push(q);
   });
   return { targets };
+}
+
+/** One campaign's place in the plan window. */
+export interface CampaignSlot {
+  /** 0-based fiscal year of the window (0 = the year the window starts in). */
+  year: number;
+  /** Target fiscal quarter, 0 = Q1 Apr–Jun … 3 = Q4 Jan–Mar. */
+  quarter: number;
+  /** Start of that quarter (not clamped): identifies the same quarter across APIs. */
+  key: number;
+  /** Target quarter clamped to the plan window. */
+  startMs: number;
+  endMs: number;
+}
+
+const addMonths = (ms: number, n: number): number => {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth() + n, 1).getTime();
+};
+
+/**
+ * Every campaign of the API over its whole plan window, in time order: the
+ * per-year quarter pattern (`campaignQuarterTargets`) is repeated for each
+ * fiscal year the window touches. A campaign is planned only in a quarter
+ * that lies at least half inside the window, so a window of whole fiscal
+ * years gives exactly campaignsPerYear × years campaigns (and a window end a
+ * few hours past 31 March, e.g. from a time-zone shift, adds no campaign).
+ */
+export function campaignSlots(
+  api: API,
+  windowStartMs: number = api.window?.startMs,
+  windowEndMs: number = api.window?.endMs
+): {
+  slots: CampaignSlot[];
+  /** Fiscal years the window touches. */
+  years: number;
+  issue?: string;
+} {
+  const { targets, issue } = campaignQuarterTargets(api);
+  const startMs = windowStartMs;
+  const endMs = windowEndMs;
+  if (targets.length === 0 || !Number.isFinite(startMs) || !Number.isFinite(endMs) || !(endMs > startMs))
+    return { slots: [], years: 0, issue };
+  const slots: CampaignSlot[] = [];
+  let years = 0;
+  for (let fy = fiscalYearStartMs(startMs); fy < endMs; fy = addMonths(fy, 12), years++) {
+    for (const q of targets) {
+      const qs = addMonths(fy, 3 * q);
+      const qe = addMonths(fy, 3 * q + 3);
+      const inside = Math.min(qe, endMs) - Math.max(qs, startMs);
+      if (inside * 2 < qe - qs) continue;
+      slots.push({
+        year: years,
+        quarter: q,
+        key: qs,
+        startMs: Math.max(qs, startMs),
+        endMs: Math.min(qe, endMs),
+      });
+    }
+  }
+  return { slots, years, issue };
 }
 
 /**
