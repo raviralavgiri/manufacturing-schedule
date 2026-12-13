@@ -32,8 +32,6 @@ import StagesTab from "./tabs/StagesTab";
 import MasterReactorTab from "./tabs/MasterReactorTab";
 import ScheduleTab from "./tabs/ScheduleTab";
 import GanttTab from "./tabs/GanttTab";
-import EquipmentTab from "./tabs/EquipmentTab";
-import ClashTab from "./tabs/ClashTab";
 import DashboardTab from "./tabs/DashboardTab";
 import QuarterlyPlanTab from "./tabs/QuarterlyPlanTab";
 import BatchesTab from "./tabs/BatchesTab";
@@ -47,8 +45,6 @@ type TabId =
   | "batches"
   | "schedule"
   | "gantt"
-  | "equipment"
-  | "clash"
   | "dashboard"
   | "quarterly";
 
@@ -100,20 +96,6 @@ const TABS: {
     icon: <LayoutGrid size={18} />,
     accent: "violet",
     desc: "Weekly Apr 26 – Mar 27",
-  },
-  {
-    id: "equipment",
-    label: "Equipment",
-    icon: <Gauge size={18} />,
-    accent: "cyan",
-    desc: "20-reactor occupancy heatmap",
-  },
-  {
-    id: "clash",
-    label: "Clash Report",
-    icon: <CheckCircle2 size={18} />,
-    accent: "lime",
-    desc: "Zero-clash sequencer proof",
   },
   {
     id: "dashboard",
@@ -316,8 +298,6 @@ export default function App() {
           {active === "batches" && <BatchesTab />}
           {active === "schedule" && <ScheduleTab />}
           {active === "gantt" && <GanttTab />}
-          {active === "equipment" && <EquipmentTab />}
-          {active === "clash" && <ClashTab />}
           {active === "dashboard" && <DashboardTab />}
           {active === "quarterly" && <QuarterlyPlanTab />}
         </div>

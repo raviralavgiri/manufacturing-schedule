@@ -317,7 +317,7 @@ export default function DashboardTab() {
           }
           label="Clashes"
           value={clashes}
-          sub={clashes === 0 ? "All clear" : "Resolve in Clash tab"}
+          sub={clashes === 0 ? "All clear" : "Check the Schedule tab"}
           tone={clashes === 0 ? "lime" : "pink"}
         />
       </div>

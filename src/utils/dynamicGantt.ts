@@ -35,7 +35,7 @@ const COLS = [
   { h: "Start", w: 15 },
   { h: "End", w: 15 },
 ] as const;
-const C = { api: "B", block: "D", stage: "E", reactor: "G", start: "H", end: "I" };
+const C = { api: "B", apiName: "C", block: "D", stage: "E", reactor: "G", start: "H", end: "I" };
 const DATA_MATCH_COL = COLS.length + 1; // J on Gantt Data
 
 // Dynamic Gantt layout.
@@ -155,7 +155,7 @@ export function addDynamicGanttSheets(
     const inList = (filter: string, col: string) =>
       `OR(${T}${filter}="All",ISNUMBER(SEARCH(","&${T}${filter}&",",","&${col}${rn}&",")))`;
     row.getCell(DATA_MATCH_COL).value = {
-      formula: `IF(AND(${inList(F_BLOCK, C.block)},OR(${T}${F_API}="All",${C.api}${rn}=${T}${F_API}),OR(${T}${F_STAGE}="All",${C.stage}${rn}=${T}${F_STAGE}),${inList(F_REACTOR, C.reactor)}),ROW(),"")`,
+      formula: `IF(AND(${inList(F_BLOCK, C.block)},OR(${T}${F_API}="All",${C.apiName}${rn}=${T}${F_API}),OR(${T}${F_STAGE}="All",${C.stage}${rn}=${T}${F_STAGE}),${inList(F_REACTOR, C.reactor)}),ROW(),"")`,
     };
   });
   COLS.forEach((c, i) => (data.getColumn(i + 1).width = c.w));
@@ -166,7 +166,8 @@ export function addDynamicGanttSheets(
   // Dropdown choices, in hidden helper columns of Gantt Data.
   const lists: Record<string, string[]> = {
     block: uniqSorted(rows.flatMap((r) => r.block.split(","))),
-    api: apis.map((a) => a.id).filter((id) => rows.some((r) => r.apiId === id)),
+    // API filter lists API names (column C), in API order, without duplicates.
+    api: [...new Set(apis.filter((a) => rows.some((r) => r.apiId === a.id)).map((a) => a.name))],
     stage: uniqSorted(rows.map((r) => r.stage)),
     reactor: uniqSorted(rows.flatMap((r) => r.reactors.split(","))),
   };
@@ -214,7 +215,7 @@ export function addDynamicGanttSheets(
   shown.font = { bold: true };
 
   control("A3", "Block", "B3", "All", listRef.block);
-  control("C3", "API", "D3", "All", listRef.api);
+  control("C3", "API Name", "D3", "All", listRef.api);
   control("E3", "Stage", "F3", "All", listRef.stage);
   control("G3", "Reactor", "H3", "All", listRef.reactor);
   const hint = gantt.getCell("A4");
